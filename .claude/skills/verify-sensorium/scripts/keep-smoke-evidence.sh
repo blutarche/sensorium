@@ -5,7 +5,7 @@
 #
 #   .claude/skills/verify-sensorium/scripts/keep-smoke-evidence.sh <smoke> <label>
 #
-# <smoke> is the middle of the script name: host-screen, video,
+# <smoke> is the middle of the script name: host-screen, lock-typing, video,
 # workspace-input, resize or focus-release. Copies
 # .build/real-local-<smoke>-smoke/*.log, *.json and *.jsonl into
 # Artifacts/verify/<UTC timestamp>-<label>/<smoke>/. Exit 1 if a process
