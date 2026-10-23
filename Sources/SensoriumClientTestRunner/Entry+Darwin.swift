@@ -28,6 +28,8 @@ func runDarwinClientTests() async {
     await testMetalFramePresenterDrawsBurstedFramesOnSuccessiveRefreshes()
     await testMetalFramePresenterRenderTests()
     await testMetalFramePresenterCountsADrawThatShowedNothing()
+    await testMetalFramePresenterDrawsAFrameAsItArrivesWhileInteracting()
+    await testMetalFramePresenterLeavesAFrameForTheRefreshWhenNobodyIsInteracting()
     testViewerIdentityFailureCopyReadsAsASentence()
     await testViewerIdentityRecoveryTests()
     await testViewerIdentityFailureButtonsTests()

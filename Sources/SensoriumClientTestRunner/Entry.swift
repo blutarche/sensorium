@@ -51,6 +51,7 @@ struct SensoriumClientTestRunner {
         testViewerDrawCounterTests()
         testViewerDrawTimingTests()
         testViewerPresentationPacingClassifiesSupersededFramesByHowLongTheyWereDue()
+        testArrivalPresentationGateTests()
         testBenchmarkPointerPlanTests()
         await testViewerInputActivityTests()
         testViewerMenuBarModelTests()

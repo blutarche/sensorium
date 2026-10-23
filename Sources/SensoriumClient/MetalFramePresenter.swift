@@ -16,6 +16,10 @@ extension MetalFramePresenter: CanvasFramePresenting {}
 /// all, which both leaves the last picture on screen and spends no GPU time
 /// re-encoding a picture that has not changed.
 ///
+/// While the person is interacting, a frame is drawn the moment it arrives
+/// instead, when `ArrivalPresentationGate` says the screen has room for it,
+/// and the refresh only picks up the frames that arrived while it had none.
+///
 /// A frame reaches the screen as one textured quad: the decoded pixel buffer is
 /// wrapped as a Metal texture without a copy, and any colour conversion happens
 /// in the fragment shader. The letterbox is the clear colour of the render
@@ -38,6 +42,7 @@ public final class MetalFramePresenter: NSObject, MTKViewDelegate {
     /// without showing it, by the reason.
     private let draws: ViewerDrawCounter?
     private var pacer = PresentationPacer()
+    private var arrivalGate = ArrivalPresentationGate()
     /// The session's input stamp, which tells the pacer the person is
     /// interacting. Set again when a window is pointed at a new session.
     public var inputActivity: ViewerInputActivity?
@@ -114,20 +119,35 @@ public final class MetalFramePresenter: NSObject, MTKViewDelegate {
         pacer.holdNanoseconds
     }
 
-    /// Takes one decoded frame and returns. Nothing is drawn here: the frame
-    /// waits until the refresh its due time falls on.
+    /// Takes one decoded frame. While the person is interacting it is drawn
+    /// here and now if the screen has room for it; otherwise it waits until
+    /// the refresh its due time falls on.
     public func present(_ frame: DecodedFrame) {
         // Admitted first and counted second: an optional chain skips its own
         // argument, so a presenter with no counter attached would admit
         // nothing at all.
         let now = MonotonicClock.nowNanoseconds()
-        let superseded = pacer.admit(
-            frame,
-            nowNanoseconds: now,
-            interacting: inputActivity?.isInteracting(nowNanoseconds: now) ?? false
-        )
+        let interacting = inputActivity?.isInteracting(nowNanoseconds: now) ?? false
+        let superseded = pacer.admit(frame, nowNanoseconds: now, interacting: interacting)
         drops?.recordDroppedBeforePresent(superseded)
         updatePreferredFramesPerSecond()
+        // A frame a refresh already took and could not draw is left to the
+        // refresh: taking the pacer's next frame here would replace it
+        // without counting it.
+        guard !hasUndrawnFrame, arrivalGate.allowsPresentOnArrival(interacting: interacting) else {
+            return
+        }
+        // The drawable comes first, so a frame that finds none stays in the
+        // pacer, where the refresh takes it with the rest. The gate has just
+        // said no earlier picture is still on its way, which leaves the layer
+        // a free drawable and keeps this call from waiting for one.
+        guard let layer = view.layer as? CAMetalLayer, let drawable = layer.nextDrawable() else {
+            return
+        }
+        guard takeDueFrame(nowNanoseconds: now, interacting: interacting) else {
+            return
+        }
+        _ = drawLatestFrame(into: drawable)
     }
 
     /// Gives up every frame still waiting and forgets what this session taught
@@ -155,23 +175,15 @@ public final class MetalFramePresenter: NSObject, MTKViewDelegate {
     public func draw(in view: MTKView) {
         draws?.recordDraw()
         let now = MonotonicClock.nowNanoseconds()
-        if let due = pacer.frameToPresent(
+        takeDueFrame(
             nowNanoseconds: now,
-            interacting: inputActivity?.isInteracting(nowNanoseconds: now) ?? false,
-            refreshIntervalNanoseconds: refreshIntervalNanoseconds
-        ) {
-            drops?.recordDroppedBeforePresent(due.supersededCount)
-            drops?.recordSupersededOnTime(due.supersededOnTimeCount)
-            latestFrame = due.frame.pixelBuffer
-            latestTiming = due.frame.timing
-            dueAtNanoseconds = due.dueAtNanoseconds
-            hasUndrawnFrame = true
-        }
+            interacting: inputActivity?.isInteracting(nowNanoseconds: now) ?? false
+        )
         // Nothing new is due, so the drawable already holds the right picture.
         // The frame is kept rather than released for the same reason: a
         // session that has stopped decoding is deliberately showing its last
         // picture, and the drawables rotate underneath it.
-        guard hasUndrawnFrame, let pixelBuffer = latestFrame else {
+        guard hasUndrawnFrame, latestFrame != nil else {
             return
         }
         // A frame refused here stays waiting, so it is counted again on every
@@ -180,19 +192,48 @@ public final class MetalFramePresenter: NSObject, MTKViewDelegate {
             draws?.recordNotShown(.noDrawable)
             return
         }
+        if let reason = drawLatestFrame(into: drawable) {
+            draws?.recordNotShown(reason)
+        }
+    }
+
+    /// Moves the newest frame that is due out of the pacer and into
+    /// `latestFrame`, counting what it supersedes. Returns whether there was
+    /// one.
+    @discardableResult
+    private func takeDueFrame(nowNanoseconds now: Int64, interacting: Bool) -> Bool {
+        guard let due = pacer.frameToPresent(
+            nowNanoseconds: now,
+            interacting: interacting,
+            refreshIntervalNanoseconds: refreshIntervalNanoseconds
+        ) else {
+            return false
+        }
+        drops?.recordDroppedBeforePresent(due.supersededCount)
+        drops?.recordSupersededOnTime(due.supersededOnTimeCount)
+        latestFrame = due.frame.pixelBuffer
+        latestTiming = due.frame.timing
+        dueAtNanoseconds = due.dueAtNanoseconds
+        hasUndrawnFrame = true
+        return true
+    }
+
+    /// Draws `latestFrame` into `drawable` and hands it to the screen. Returns
+    /// why nothing was shown, or `nil` when it was.
+    private func drawLatestFrame(into drawable: CAMetalDrawable) -> ViewerDrawNotShownReason? {
+        guard let pixelBuffer = latestFrame else {
+            return nil
+        }
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
-            draws?.recordNotShown(.noCommandBuffer)
-            return
+            return .noCommandBuffer
         }
         let dueAt = dueAtNanoseconds
         do {
             guard try encodeFrame(pixelBuffer, into: drawable.texture, commandBuffer: commandBuffer) else {
-                draws?.recordNotShown(.emptyDestination)
-                return
+                return .emptyDestination
             }
         } catch {
             reportRenderFailure(error)
-            draws?.recordNotShown(.renderFailure)
             // Given up rather than kept: a frame the GPU refused once it will
             // refuse on every refresh after it, and holding on to it would
             // keep the frames behind it off the screen as well.
@@ -200,8 +241,16 @@ public final class MetalFramePresenter: NSObject, MTKViewDelegate {
             latestFrame = nil
             latestTiming = nil
             hasUndrawnFrame = false
-            return
+            return .renderFailure
         }
+        // Called for a drawable the screen dropped as well as for one it
+        // showed, so the gate never waits on a picture that will not arrive.
+        drawable.addPresentedHandler { [weak self] _ in
+            Task { @MainActor in
+                self?.arrivalGate.recordShown()
+            }
+        }
+        arrivalGate.recordCommitted()
         commandBuffer.present(drawable)
         // Fires once the GPU has actually finished this work, on a Metal
         // dispatch queue rather than the main actor -- the clock read
@@ -219,6 +268,7 @@ public final class MetalFramePresenter: NSObject, MTKViewDelegate {
         if let latestTiming {
             onFramePresented?(latestTiming, MonotonicClock.nowNanoseconds())
         }
+        return nil
     }
 
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
