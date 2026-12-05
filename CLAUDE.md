@@ -18,7 +18,7 @@ This repository will be published as open source. Write every comment, document 
 - Do NOT read keychains, credentials, or shell histories.
 - Never put a real address, hostname, device name, account, path or other identifying detail of the owner's machines into any file, fixture, render, commit or commit message. Samples use invented values only: `100.64.1.x`, `*.tail1234.ts.net`, `mini.local`. Before every commit, run `python3 Scripts/audit-public-repo.py`, and grep the staged diff and every unpushed commit for each real address seen during the session. An audit exemption never covers a real value.
 - Do NOT open network listeners, perform network calls, or access external websites.
-- Do NOT commit, push, create branches/worktrees, or change Git configuration unless explicitly assigned.
+- Do NOT create worktrees or change Git configuration unless explicitly assigned. Branches, commits and pushes follow the Git workflow in `AGENTS.md`.
 
 ## Development discipline
 - Strict TDD: write one failing test, run it and observe the intended failure, implement the minimum code, rerun the specific test, then run the full suite.
