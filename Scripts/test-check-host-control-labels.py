@@ -8,7 +8,6 @@ screen". e481e61 typed that label into the viewer as its own string, and
 """
 
 import importlib.util
-import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,13 +20,14 @@ spec.loader.exec_module(checker)
 current = checker.findings()
 assert current == [], "the working tree should read HostControlLabels, got:\n" + "\n".join(current)
 
-historical = subprocess.check_output(
-    ["git", "show", "d605d439:Sources/SensoriumClient/HostScreenRefusalCopy.swift"],
-    cwd=ROOT,
-).decode()
-assert "Screen sharing is off for this viewer" in historical, (
-    "d605d439 should be the refusal that does not name the host's switch"
-)
+# The host-screen-not-allowed line at d605d439, the parent of e481e61.
+# Copied here because CI checks the pull request out with fetch-depth 1,
+# so that commit is not in the clone.
+historical = """
+        case "host-screen-not-allowed":
+            return "Screen sharing is off for this viewer. Enable it in Sensorium Host on the other machine, then connect from Your Machines."
+"""
+assert "Screen sharing is off for this viewer" in historical
 catalog = checker.labels((ROOT / "Sources" / "SensoriumCore" / "HostControlLabels.swift").read_text())
 historical_findings = checker.reference_findings(
     "Sources/SensoriumClient/HostScreenRefusalCopy.swift", historical, catalog
