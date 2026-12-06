@@ -35,13 +35,14 @@ public enum HostScreenRefusalCopy {
     /// What a line calls the host when its caller has no name for it.
     public static let genericHostLabel = "that machine"
 
-    /// The name of the per-machine switch on the host that allows a host
-    /// screen, exactly as Sensorium Host labels it.
-    private static let hostScreenSwitchName = "Share host screen"
+    /// The per-machine switch that allows a host screen.
+    /// `HostControlLabels.shareHostScreen` is the spelling the host shows.
+    private static let hostScreenSwitchName = HostControlLabels.shareHostScreen
 
-    /// The name of the per-machine switch on the host that asks the person
-    /// there before a screen is shared, exactly as Sensorium Host labels it.
-    private static let askFirstSwitchName = "Ask me first if this machine is in use"
+    /// The per-machine switch that asks the person at the host before a
+    /// screen is shared. `HostControlLabels.askMeFirstIfThisMachineIsInUse`
+    /// is the spelling the host shows.
+    private static let askFirstSwitchName = HostControlLabels.askMeFirstIfThisMachineIsInUse
 
     // These lines are shown under the status panel whose accent button is
     // Try Again, and again as a row's failure fragment in Your Machines, so
