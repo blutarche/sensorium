@@ -29,6 +29,15 @@ GIT_ENV = {
     "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
     "GIT_COMMITTER_NAME": "Fixture",
     "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    # Git runs `git maintenance` in the background after commit and fetch.
+    # That process creates `.git/objects/maintenance.lock` and then deletes
+    # it, so backdate can see the lock and fail in os.utime. It would also
+    # refresh mtimes after settle().
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "maintenance.auto",
+    "GIT_CONFIG_VALUE_0": "false",
+    "GIT_CONFIG_KEY_1": "maintenance.autoDetach",
+    "GIT_CONFIG_VALUE_1": "false",
 }
 
 
@@ -43,7 +52,12 @@ def git(cwd: Path, *args: str) -> str:
 def backdate(path: Path) -> None:
     for root, dirs, files in os.walk(path):
         for name in dirs + files:
-            os.utime(os.path.join(root, name), (OLD, OLD), follow_symlinks=False)
+            target = os.path.join(root, name)
+            try:
+                os.utime(target, (OLD, OLD), follow_symlinks=False)
+            except FileNotFoundError:
+                # A git lock can disappear between the directory listing and utime.
+                continue
     os.utime(path, (OLD, OLD), follow_symlinks=False)
 
 

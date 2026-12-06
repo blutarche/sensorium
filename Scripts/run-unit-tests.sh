@@ -8,6 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 python3 Scripts/audit-public-repo.py
+python3 Scripts/check-design-tokens.py
 python3 Scripts/test-audit-public-repo.py
 python3 Scripts/test-keep-smoke-evidence-processes.py
 python3 Scripts/test-classify-host-permission-blocker.py
@@ -16,6 +17,7 @@ python3 Scripts/test-compare-display-inventory.py
 python3 Scripts/test-check-display-active.py
 python3 Scripts/test-documentation-status.py
 python3 Scripts/test-clean-build-output.py
+python3 Scripts/test-check-design-tokens.py
 python3 Scripts/test-linux-build-version.py
 python3 Scripts/test-sign-linux-update.py
 if [ "$(uname -s)" = Linux ]; then

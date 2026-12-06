@@ -41,6 +41,7 @@ The runners never open a window, start `NSApplication`, bind a socket, capture a
 | `Scripts/test-package-linux.sh` | The Fedora package `Scripts/package-linux.sh` builds: its desktop entry, its metainfo, its icons, the libraries it asks for, and that removing it leaves nothing behind. Runs only inside the CI Fedora container, where installing a package is safe |
 | `Scripts/test-sign-linux-update.py` | The Linux update tooling with no network and no real key: the archive check on good and malformed tarballs, the archive maker (when GNU tar is installed), and `Scripts/sign-linux-update.sh` against a stub `gh` and a throwaway key. It checks every refusal, including a tarball whose build provenance does not verify, the exact provenance check, the manifest bytes, and that the signature verifies |
 | `Scripts/test-documentation-status.py` | That README.md and docs/install.md still state the verified local and pending cross-machine boundaries, and do not regress to an earlier, stale claim |
+| `Scripts/test-check-design-tokens.py` | That every opaque colour in `docs/design-system.md` is written once, in `DesignTokens.swift`, and that a palette which types its own hex fails. The fixture is the invented light palette from `bb9d680` |
 | `Scripts/test-clean-build-output.py` | `Scripts/clean-build-output.py` against throwaway repositories with a bare remote and agent worktrees: what it removes, every guard that keeps a worktree or a build directory, and that it never follows a symbolic link |
 
 ## Cleaning up agent worktrees

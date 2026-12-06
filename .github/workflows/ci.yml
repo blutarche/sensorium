@@ -17,6 +17,9 @@ jobs:
       - name: Public-repository audit
         run: python3 Scripts/audit-public-repo.py
 
+      - name: Design tokens are written once
+        run: python3 Scripts/check-design-tokens.py
+
       - name: Python unit tests
         run: |
           python3 Scripts/test-audit-public-repo.py
@@ -26,6 +29,7 @@ jobs:
           python3 Scripts/test-check-display-active.py
           python3 Scripts/test-documentation-status.py
           python3 Scripts/test-clean-build-output.py
+          python3 Scripts/test-check-design-tokens.py
 
       # The Linux icons are committed, because the renderer is CoreGraphics
       # and only this job's machine can run it. This proves the committed

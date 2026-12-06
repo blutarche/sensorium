@@ -16,6 +16,8 @@ A missing or unreadable stored value counts as System. Dark is the original look
 ## Tokens
 Every colour has a dark value and a light value. The dark values are the original ones, and the light values do not change them.
 
+`Sources/SensoriumCore/DesignTokens.swift` is the only code that writes these pairs. The host's `CanvasDesign`, the viewer's `ViewerPalette`, and the Linux host's window and indicator palettes read that file. `Scripts/check-design-tokens.py` fails when a palette types a hex of its own, or when a pair in that file disagrees with the table below.
+
 ### Workspace surfaces
 | token  | dark      | light     | use                 |
 | ------ | --------- | --------- | ------------------- |
@@ -140,7 +142,7 @@ This system was written for the web. Sensorium's host UI is native AppKit, drawn
 | `letter-spacing` (em) | `NSAttributedString.Key.kern`, in points: `tracking × size`. |
 | motion durations      | not used. The host UI has no animation. The canvas is a video stream. |
 
-The viewer's `ViewerColor` carries the same pairs without AppKit, so the GTK viewer can read them. `resolved(for:)` and `hexString(for:)` take a `ResolvedAppearance`.
+The viewer's `ViewerColor` reads `DesignTokens` without AppKit, so the GTK viewer can use the same pairs. `resolved(for:)` and `hexString(for:)` take a `ResolvedAppearance`.
 
 ### Fonts, and the fallback
 Inter, Space Grotesk, and JetBrains Mono are Google fonts, installed by the user in `~/Library/Fonts`. This repository does not ship or install them. `CanvasDesign` checks each family against `NSFontManager.shared.availableFontFamilies` before building a descriptor, so a host without them falls back, at the same size and weight:
