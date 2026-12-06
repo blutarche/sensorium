@@ -346,7 +346,7 @@ private final class PairedMachineRowView: NSView {
         }
 
         toggle.target = self
-        toggle.setAccessibilityLabel("Share host screen with \(row.deviceName)")
+        toggle.setAccessibilityLabel(HostControlLabels.shareHostScreen(with: row.deviceName))
         toggle.action = #selector(toggled)
         moreButton.target = self
         moreButton.action = #selector(moreTapped)

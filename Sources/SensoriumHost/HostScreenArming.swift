@@ -469,7 +469,7 @@ public enum HostScreenArmingPresentation {
 
     /// The checkbox label under a sharing row's toggle, shared so the Host
     /// Setup window and any test asserting on it read the same words.
-    public static let asksWhenInUseLabel = "Ask me first if this machine is in use"
+    public static let asksWhenInUseLabel = HostControlLabels.askMeFirstIfThisMachineIsInUse
 
     /// One row per approved device, in `ApprovedDeviceStoring`'s own order.
     /// `activeDisplays` is this machine's own displays right now, which is

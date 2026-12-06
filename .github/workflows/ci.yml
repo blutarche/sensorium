@@ -19,6 +19,8 @@ jobs:
 
       - name: Design tokens are written once
         run: python3 Scripts/check-design-tokens.py
+      - name: Host control labels are written once
+        run: python3 Scripts/check-host-control-labels.py
 
       - name: Python unit tests
         run: |
@@ -30,6 +32,7 @@ jobs:
           python3 Scripts/test-documentation-status.py
           python3 Scripts/test-clean-build-output.py
           python3 Scripts/test-check-design-tokens.py
+          python3 Scripts/test-check-host-control-labels.py
 
       # The Linux icons are committed, because the renderer is CoreGraphics
       # and only this job's machine can run it. This proves the committed

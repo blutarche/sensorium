@@ -1,5 +1,6 @@
 #if os(Linux)
 import Foundation
+import SensoriumCore
 
 /// Every sentence the host's windows show. Where the macOS host says the same
 /// thing, the words are the macOS host's, character for character; the
@@ -78,13 +79,13 @@ public enum HostWindowCopy {
     public static let lastSessionEyebrow = "Last host screen session"
     public static let unnamedMachine = "Unnamed machine"
     public static let sharingOffLine = "Host screen sharing off"
-    public static let shareSwitchTitle = "Share host screen"
+    public static let shareSwitchTitle = HostControlLabels.shareHostScreen
     public static let renameMenuItem = "Rename\u{2026}"
-    public static let askFirstMenuItem = "Ask me first if this machine is in use"
+    public static let askFirstMenuItem = HostControlLabels.askMeFirstIfThisMachineIsInUse
     public static let removeMenuItem = "Remove"
 
     public static func shareSwitchLabel(for machine: String) -> String {
-        "Share host screen with \(machine)"
+        HostControlLabels.shareHostScreen(with: machine)
     }
     public static func moreActionsLabel(for machine: String) -> String {
         "More actions for \(machine)"
