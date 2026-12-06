@@ -8,7 +8,9 @@ pair in `DesignTokens.swift` that disagrees with the doc, fails. The message
 names the token and the edit that fixes it.
 
 Black (`0x000000`) is the viewer's scrim, the same in both appearances, and
-is not a token in the doc. It is the one hex a palette may still write.
+is not a token in the doc. It is the one hex a palette may still write as a
+Swift literal. The GTK stylesheet may also write `#FFFFFF` for text on an
+accent fill, which is likewise not a token. Comments are ignored everywhere.
 """
 
 from __future__ import annotations
@@ -36,7 +38,11 @@ DOC_ROW = re.compile(
 TOKEN_ROW = re.compile(
     r"public static let (\w+) = DesignTokenPair\(dark: 0x([0-9A-Fa-f]{6}), light: 0x([0-9A-Fa-f]{6})\)"
 )
-HEX = re.compile(r"0x([0-9A-Fa-f]{6})\b")
+# Swift allows digit separators, so `0x07_07_0A` is the same colour as 0x07070A.
+HEX = re.compile(r"\b0x([0-9A-Fa-f_]+)")
+CSS_HEX = re.compile(r"#([0-9A-Fa-f]{6})\b")
+# Text on an accent fill in the GTK stylesheet. Not a doc token.
+ALLOWED_CSS_HEX = frozenset({"FFFFFF"})
 
 
 def swift_name(token: str) -> str:
@@ -48,18 +54,37 @@ def swift_name(token: str) -> str:
     return name
 
 
+def doc_rows(text: str) -> list[tuple[str, str, str]]:
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    return [
+        (swift_name(name), dark.upper(), light.upper())
+        for name, dark, light in DOC_ROW.findall(text)
+    ]
+
+
+def code_rows(text: str) -> list[tuple[str, str, str]]:
+    return [
+        (name, dark.upper(), light.upper())
+        for name, dark, light in TOKEN_ROW.findall(strip_comments(text))
+    ]
+
+
+def duplicate_names(rows: list[tuple[str, str, str]]) -> list[str]:
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for name, _, _ in rows:
+        if name in seen:
+            duplicates.add(name)
+        seen.add(name)
+    return sorted(duplicates)
+
+
 def doc_tokens(text: str) -> dict[str, tuple[str, str]]:
-    found: dict[str, tuple[str, str]] = {}
-    for name, dark, light in DOC_ROW.findall(text):
-        found[swift_name(name)] = (dark.upper(), light.upper())
-    return found
+    return {name: (dark, light) for name, dark, light in doc_rows(text)}
 
 
 def code_tokens(text: str) -> dict[str, tuple[str, str]]:
-    return {
-        name: (dark.upper(), light.upper())
-        for name, dark, light in TOKEN_ROW.findall(text)
-    }
+    return {name: (dark, light) for name, dark, light in code_rows(text)}
 
 
 def strip_comments(text: str) -> str:
@@ -69,11 +94,22 @@ def strip_comments(text: str) -> str:
 
 def palette_hex_findings(relative: str, text: str) -> list[str]:
     findings = []
-    for hex_value in HEX.findall(strip_comments(text)):
-        if hex_value.upper() in ALLOWED_PALETTE_HEX:
+    code = strip_comments(text)
+    typed = [
+        ("0x", value.replace("_", "").upper())
+        for value in HEX.findall(code)
+        if len(value.replace("_", "")) == 6
+    ]
+    typed += [
+        ("#", value.upper())
+        for value in CSS_HEX.findall(code)
+        if value.upper() not in ALLOWED_CSS_HEX
+    ]
+    for prefix, hex_value in typed:
+        if prefix == "0x" and hex_value in ALLOWED_PALETTE_HEX:
             continue
         findings.append(
-            f"{relative} types palette hex 0x{hex_value.upper()}. "
+            f"{relative} types palette hex {prefix}{hex_value}. "
             "Delete it and read the colour from DesignTokens. "
             "The pair belongs in Sources/SensoriumCore/DesignTokens.swift "
             "and in the matching row of docs/design-system.md."
@@ -85,6 +121,16 @@ def token_doc_findings(doc_text: str, tokens_text: str) -> list[str]:
     documented = doc_tokens(doc_text)
     coded = code_tokens(tokens_text)
     findings = []
+    for name in duplicate_names(doc_rows(doc_text)):
+        findings.append(
+            f"docs/design-system.md records {name} more than once. "
+            "Keep one row per token."
+        )
+    for name in duplicate_names(code_rows(tokens_text)):
+        findings.append(
+            f"DesignTokens.swift declares {name} more than once. "
+            "Keep one declaration per token and delete the stale one."
+        )
     if not documented:
         findings.append(
             "docs/design-system.md has no opaque token rows. "
