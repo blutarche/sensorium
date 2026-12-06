@@ -8,8 +8,6 @@ together, and later copies in the Linux host typed the pairs out again.
 """
 
 import importlib.util
-import subprocess
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,11 +20,12 @@ spec.loader.exec_module(checker)
 current = checker.findings()
 assert current == [], "the working tree should agree with docs/design-system.md, got:\n" + "\n".join(current)
 
-# The palette as it was when the light values were still the invented cream.
-historical = subprocess.check_output(
-    ["git", "show", "bb9d680:Sources/SensoriumClient/ViewerPalette.swift"],
-    cwd=ROOT,
-).decode()
+# chrome-bg at bb9d680, the parent of 3f5c933, when its light value was the
+# invented cream. Copied here because CI checks the pull request out with
+# fetch-depth 1, so that commit is not in the clone.
+historical = """
+    public static let chromeBg = ViewerColor(dark: 0x07070A, light: 0xECE9E2)
+"""
 historical_findings = checker.palette_hex_findings(
     "Sources/SensoriumClient/ViewerPalette.swift", historical
 )
