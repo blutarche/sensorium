@@ -44,6 +44,11 @@ public struct ViewerColor: Equatable, Sendable {
         lightChannels = Channels(hex: light, alpha: alpha)
     }
 
+    /// A pair from `DesignTokens`. The hex stays in that one file.
+    public init(_ token: DesignTokenPair, alpha: Double = 1) {
+        self.init(dark: token.dark, light: token.light, alpha: alpha)
+    }
+
     private init(darkChannels: Channels, lightChannels: Channels) {
         self.darkChannels = darkChannels
         self.lightChannels = lightChannels
@@ -101,25 +106,24 @@ public struct ViewerColor: Equatable, Sendable {
     }
 }
 
-/// Every colour the viewer's chrome uses, stated once for both platforms. The
-/// host's `CanvasDesignSystem.swift` states the same system for what the host
-/// draws on the canvas; this target cannot import `SensoriumHost`.
+/// Every colour the viewer's chrome uses, for both platforms. The pairs are
+/// `DesignTokens`, which this target can read without importing the host.
 public enum ViewerPalette {
-    public static let chromeBg = ViewerColor(dark: 0x07070A, light: 0xEDEDF0)
-    public static let chromeBg2 = ViewerColor(dark: 0x0E0E14, light: 0xE4E4E8)
-    public static let chromeBorder2 = ViewerColor(dark: 0x1F1F26, light: 0xDDDDE2)
+    public static let chromeBg = ViewerColor(DesignTokens.chromeBg)
+    public static let chromeBg2 = ViewerColor(DesignTokens.chromeBg2)
+    public static let chromeBorder2 = ViewerColor(DesignTokens.chromeBorder2)
     /// The workspace input fill, `bg-4`. The one surface a text field sits on.
-    public static let bg4 = ViewerColor(dark: 0x24242C, light: 0xDCDCE0)
-    public static let line = ViewerColor(dark: 0x24242C, light: 0xDDDDE2)
-    public static let ink = ViewerColor(dark: 0xF2EFEA, light: 0x0A0A0C)
-    public static let muted = ViewerColor(dark: 0x8C8C94, light: 0x4A4A52)
-    public static let muted2 = ViewerColor(dark: 0x5A5A63, light: 0x6C6C74)
+    public static let bg4 = ViewerColor(DesignTokens.bg4)
+    public static let line = ViewerColor(DesignTokens.line)
+    public static let ink = ViewerColor(DesignTokens.ink)
+    public static let muted = ViewerColor(DesignTokens.muted)
+    public static let muted2 = ViewerColor(DesignTokens.muted2)
 
     /// Sparingly: selection, focus, active. In the viewer's own chrome that is
     /// the focused field's border and the one button that commits.
-    public static let accent = ViewerColor(dark: 0x7C70F5, light: 0x5C51D0)
-    public static let accentHi = ViewerColor(dark: 0x9088F8, light: 0x5047B8)
-    public static let accent2 = ViewerColor(dark: 0xF0A8D0, light: 0xC87AAA)
+    public static let accent = ViewerColor(DesignTokens.accent)
+    public static let accentHi = ViewerColor(DesignTokens.accentHi)
+    public static let accent2 = ViewerColor(DesignTokens.accent2)
     /// Behind selected text, under `ink`; the caret is `accentHi`.
     public static let selection = accent.withAlpha(dark: 0.32, light: 0.20)
 
@@ -129,10 +133,10 @@ public enum ViewerPalette {
     /// blue: 0, alpha: 0.66)`. Black dims either appearance's picture.
     public static let scrim = ViewerColor(hex: 0x000000, alpha: 0.66)
 
-    public static let ok = ViewerColor(dark: 0x6FBE83, light: 0x267340)
-    public static let bad = ViewerColor(dark: 0xE26F5C, light: 0xB93A26)
-    public static let info = ViewerColor(dark: 0x8EE0E8, light: 0x157383)
-    public static let warn = ViewerColor(dark: 0xE0B85D, light: 0x8F6000)
+    public static let ok = ViewerColor(DesignTokens.ok)
+    public static let bad = ViewerColor(DesignTokens.bad)
+    public static let info = ViewerColor(DesignTokens.info)
+    public static let warn = ViewerColor(DesignTokens.warn)
 
     public static func color(for tone: ViewerStatusTone) -> ViewerColor {
         switch tone {

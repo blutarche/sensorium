@@ -1,6 +1,7 @@
 #if os(Linux)
 import CCairo
 import Foundation
+import SensoriumCore
 
 /// Which of the two appearances the pill is drawn in.
 public enum IndicatorAppearance: String, Sendable {
@@ -8,8 +9,8 @@ public enum IndicatorAppearance: String, Sendable {
     case light
 }
 
-/// The design system's colours the pill uses, with a dark and a light value
-/// each. The values are the tokens of `docs/design-system.md`.
+/// The design system's colours the pill uses. The pairs are `DesignTokens`,
+/// the same record `docs/design-system.md` holds.
 struct IndicatorColor {
     let red: Double
     let green: Double
@@ -24,28 +25,32 @@ struct IndicatorColor {
     init(dark: UInt32, light: UInt32, in appearance: IndicatorAppearance) {
         self.init(hex: appearance == .dark ? dark : light)
     }
+
+    init(_ token: DesignTokenPair, in appearance: IndicatorAppearance) {
+        self.init(dark: token.dark, light: token.light, in: appearance)
+    }
 }
 
 enum IndicatorPalette {
     static func background(_ appearance: IndicatorAppearance) -> IndicatorColor {
-        IndicatorColor(dark: 0x07070A, light: 0xEDEDF0, in: appearance)
+        IndicatorColor(DesignTokens.chromeBg, in: appearance)
     }
 
     static func ink(_ appearance: IndicatorAppearance) -> IndicatorColor {
-        IndicatorColor(dark: 0xF2EFEA, light: 0x0A0A0C, in: appearance)
+        IndicatorColor(DesignTokens.ink, in: appearance)
     }
 
     /// The dot and the Stop button.
     static func alert(_ appearance: IndicatorAppearance) -> IndicatorColor {
-        IndicatorColor(dark: 0xE26F5C, light: 0xB93A26, in: appearance)
+        IndicatorColor(DesignTokens.bad, in: appearance)
     }
 
     static func accent(_ appearance: IndicatorAppearance) -> IndicatorColor {
-        IndicatorColor(dark: 0x7C70F5, light: 0x5C51D0, in: appearance)
+        IndicatorColor(DesignTokens.accent, in: appearance)
     }
 
     static func accentSecondary(_ appearance: IndicatorAppearance) -> IndicatorColor {
-        IndicatorColor(dark: 0xF0A8D0, light: 0xC87AAA, in: appearance)
+        IndicatorColor(DesignTokens.accent2, in: appearance)
     }
 }
 

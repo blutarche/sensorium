@@ -1,5 +1,6 @@
 #if os(Linux)
 import Foundation
+import SensoriumCore
 
 /// A colour of the design system with the value it takes in each appearance.
 struct HostWindowColor {
@@ -18,27 +19,32 @@ struct HostWindowColor {
         let value = hex(appearance)
         return (Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
     }
+
+    init(_ token: DesignTokenPair) {
+        dark = token.dark
+        light = token.light
+    }
 }
 
-/// The tokens of `docs/design-system.md` the host windows draw with. Windows
-/// take the same values as the live-session pill, which states them in the
-/// same way, and the same ones the macOS host draws on its cards.
+/// The tokens of `docs/design-system.md` the host windows draw with. Read
+/// from `DesignTokens`, the same pairs the live-session pill and the macOS
+/// host use.
 enum HostWindowPalette {
-    static let chromeBg = HostWindowColor(dark: 0x07070A, light: 0xEDEDF0)
+    static let chromeBg = HostWindowColor(DesignTokens.chromeBg)
     /// A card's fill.
-    static let bg2 = HostWindowColor(dark: 0x121216, light: 0xFFFFFF)
-    static let bg3 = HostWindowColor(dark: 0x1A1A20, light: 0xEAEAED)
+    static let bg2 = HostWindowColor(DesignTokens.bg2)
+    static let bg3 = HostWindowColor(DesignTokens.bg3)
     /// An input's fill.
-    static let bg4 = HostWindowColor(dark: 0x24242C, light: 0xDCDCE0)
+    static let bg4 = HostWindowColor(DesignTokens.bg4)
     /// A hairline, and the border of an outlined control.
-    static let line2 = HostWindowColor(dark: 0x34343F, light: 0xBFBFC6)
-    static let ink = HostWindowColor(dark: 0xF2EFEA, light: 0x0A0A0C)
-    static let muted = HostWindowColor(dark: 0x8C8C94, light: 0x4A4A52)
-    static let muted2 = HostWindowColor(dark: 0x5A5A63, light: 0x6C6C74)
-    static let accent = HostWindowColor(dark: 0x7C70F5, light: 0x5C51D0)
-    static let accentHi = HostWindowColor(dark: 0x9088F8, light: 0x5047B8)
-    static let warn = HostWindowColor(dark: 0xE0B85D, light: 0x8F6000)
-    static let bad = HostWindowColor(dark: 0xE26F5C, light: 0xB93A26)
+    static let line2 = HostWindowColor(DesignTokens.line2)
+    static let ink = HostWindowColor(DesignTokens.ink)
+    static let muted = HostWindowColor(DesignTokens.muted)
+    static let muted2 = HostWindowColor(DesignTokens.muted2)
+    static let accent = HostWindowColor(DesignTokens.accent)
+    static let accentHi = HostWindowColor(DesignTokens.accentHi)
+    static let warn = HostWindowColor(DesignTokens.warn)
+    static let bad = HostWindowColor(DesignTokens.bad)
     /// The title on a filled accent, status or Stop button, and the knob of a
     /// switch.
     static let onFill = chromeBg

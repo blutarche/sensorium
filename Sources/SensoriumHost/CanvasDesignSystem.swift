@@ -52,6 +52,11 @@ public struct DesignColor: Equatable, Sendable {
         lightChannels = Channels(hex: light, alpha: alpha)
     }
 
+    /// A pair from `DesignTokens`. The hex stays in that one file.
+    public init(_ token: DesignTokenPair, alpha: Double = 1) {
+        self.init(dark: token.dark, light: token.light, alpha: alpha)
+    }
+
     private init(darkChannels: Channels, lightChannels: Channels) {
         self.darkChannels = darkChannels
         self.lightChannels = lightChannels
@@ -163,65 +168,65 @@ public enum DesignTypeface: Sendable {
 public enum CanvasDesign {
     // MARK: - Workspace surfaces
 
-    public static let bg = DesignColor(dark: 0x0A0A0C, light: 0xF4F4F6)
-    public static let bg2 = DesignColor(dark: 0x121216, light: 0xFFFFFF)
-    public static let bg3 = DesignColor(dark: 0x1A1A20, light: 0xEAEAED)
-    public static let bg4 = DesignColor(dark: 0x24242C, light: 0xDCDCE0)
+    public static let bg = DesignColor(DesignTokens.bg)
+    public static let bg2 = DesignColor(DesignTokens.bg2)
+    public static let bg3 = DesignColor(DesignTokens.bg3)
+    public static let bg4 = DesignColor(DesignTokens.bg4)
 
     // MARK: - Chrome
 
     /// The shell's housing, deliberately a shade apart from the workspace
     /// surfaces above.
-    public static let chromeBg = DesignColor(dark: 0x07070A, light: 0xEDEDF0)
-    public static let chromeBg2 = DesignColor(dark: 0x0E0E14, light: 0xE4E4E8)
-    public static let chromeBgHover = DesignColor(dark: 0x14141A, light: 0xDDDDE2)
-    public static let chromeBorder = DesignColor(dark: 0x18181E, light: 0xD4D4D9)
-    public static let chromeBorder2 = DesignColor(dark: 0x1F1F26, light: 0xDDDDE2)
-    public static let chromeInk = DesignColor(dark: 0xE8E5DE, light: 0x0A0A0C)
-    public static let chromeInk2 = DesignColor(dark: 0xC8C5BD, light: 0x18181D)
-    public static let chromeMuted = DesignColor(dark: 0x8A8A92, light: 0x5E5E66)
-    public static let chromeMuted2 = DesignColor(dark: 0x5A5A63, light: 0x8C8C94)
+    public static let chromeBg = DesignColor(DesignTokens.chromeBg)
+    public static let chromeBg2 = DesignColor(DesignTokens.chromeBg2)
+    public static let chromeBgHover = DesignColor(DesignTokens.chromeBgHover)
+    public static let chromeBorder = DesignColor(DesignTokens.chromeBorder)
+    public static let chromeBorder2 = DesignColor(DesignTokens.chromeBorder2)
+    public static let chromeInk = DesignColor(DesignTokens.chromeInk)
+    public static let chromeInk2 = DesignColor(DesignTokens.chromeInk2)
+    public static let chromeMuted = DesignColor(DesignTokens.chromeMuted)
+    public static let chromeMuted2 = DesignColor(DesignTokens.chromeMuted2)
 
     // MARK: - Lines
 
-    public static let line = DesignColor(dark: 0x24242C, light: 0xDDDDE2)
-    public static let line2 = DesignColor(dark: 0x34343F, light: 0xBFBFC6)
-    public static let lineHi = DesignColor(dark: 0x43434F, light: 0x8E8E96)
+    public static let line = DesignColor(DesignTokens.line)
+    public static let line2 = DesignColor(DesignTokens.line2)
+    public static let lineHi = DesignColor(DesignTokens.lineHi)
 
     // MARK: - Text
 
-    public static let ink = DesignColor(dark: 0xF2EFEA, light: 0x0A0A0C)
-    public static let ink2 = DesignColor(dark: 0xC8C5BD, light: 0x18181D)
-    public static let muted = DesignColor(dark: 0x8C8C94, light: 0x4A4A52)
-    public static let muted2 = DesignColor(dark: 0x5A5A63, light: 0x6C6C74)
-    public static let muted3 = DesignColor(dark: 0x3A3A44, light: 0x9C9CA4)
+    public static let ink = DesignColor(DesignTokens.ink)
+    public static let ink2 = DesignColor(DesignTokens.ink2)
+    public static let muted = DesignColor(DesignTokens.muted)
+    public static let muted2 = DesignColor(DesignTokens.muted2)
+    public static let muted3 = DesignColor(DesignTokens.muted3)
 
     // MARK: - Accent
 
     /// Selection, focus and active state only. Anywhere else it is decoration.
     /// The light accent is already the deep variant, so it reads as text on a
     /// light surface.
-    public static let accent = DesignColor(dark: 0x7C70F5, light: 0x5C51D0)
-    public static let accentHi = DesignColor(dark: 0x9088F8, light: 0x5047B8)
-    public static let accentDeep = DesignColor(dark: 0x5A4FC0, light: 0x3F356E)
+    public static let accent = DesignColor(DesignTokens.accent)
+    public static let accentHi = DesignColor(DesignTokens.accentHi)
+    public static let accentDeep = DesignColor(DesignTokens.accentDeep)
     public static let accentSoft = accent.withAlpha(dark: 0.10, light: 0.08)
     public static let accentBorder = accent.withAlpha(dark: 0.30, light: 0.32)
     public static let selection = accent.withAlpha(dark: 0.32, light: 0.20)
 
     /// Secondary accent, soft pink: data-viz highlights and the badge border
     /// gradient; never competes with the primary accent for actions.
-    public static let accent2 = DesignColor(dark: 0xF0A8D0, light: 0xC87AAA)
-    public static let accent2Hi = DesignColor(dark: 0xF5BFE0, light: 0xD48FBA)
-    public static let accent2Deep = DesignColor(dark: 0xC87AAA, light: 0xA05E88)
+    public static let accent2 = DesignColor(DesignTokens.accent2)
+    public static let accent2Hi = DesignColor(DesignTokens.accent2Hi)
+    public static let accent2Deep = DesignColor(DesignTokens.accent2Deep)
     public static let accent2Soft = accent2.withAlpha(dark: 0.10, light: 0.08)
     public static let accent2Border = accent2.withAlpha(dark: 0.30, light: 0.30)
 
     // MARK: - Status
 
-    public static let ok = DesignColor(dark: 0x6FBE83, light: 0x267340)
-    public static let bad = DesignColor(dark: 0xE26F5C, light: 0xB93A26)
-    public static let info = DesignColor(dark: 0x8EE0E8, light: 0x157383)
-    public static let warn = DesignColor(dark: 0xE0B85D, light: 0x8F6000)
+    public static let ok = DesignColor(DesignTokens.ok)
+    public static let bad = DesignColor(DesignTokens.bad)
+    public static let info = DesignColor(DesignTokens.info)
+    public static let warn = DesignColor(DesignTokens.warn)
 
     // MARK: - Metrics
 
