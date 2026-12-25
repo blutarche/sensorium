@@ -13,10 +13,10 @@ import SensoriumCore
 /// never invented copy.
 @MainActor
 enum RenderChromeVerb {
-    private static let hostName = "workshop"
+    private static let hostName = "Workstation"
     private static let windowWidth: Double = 1280
     private static let windowHeight: Double = 800
-    private static let scales: [Double] = [1.0, 1.5]
+    private static let scales: [Double] = [1.0, 1.5, 2.0]
 
     static func runIfRequested() {
         let arguments = Array(CommandLine.arguments.dropFirst())
@@ -76,15 +76,35 @@ enum RenderChromeVerb {
             .statusPanel(machine.status), scale: scale, to: url("status-reconnecting", scale, directory)
         ))
 
-        machine.handle(.hostEnded(reasonLine: "The host machine went to sleep."))
+        machine.handle(.hostEnded(reasonLine: ViewerSessionFailureCopy.line(for: .hostDisplaysAsleep, hostLabel: hostName)))
         write("status-ended", SessionChromeRenderPreview.renderOverlay(
             .statusPanel(machine.status), scale: scale, to: url("status-ended", scale, directory)
         ))
 
-        // A real, long refusal line -- the longest one `HostScreenRefusalCopy`
-        // carries -- so the notice's own word-wrap is checked against a
-        // sentence that actually ships, not one invented to be long.
-        let refusalLine = HostScreenRefusalCopy.line(reason: "host-screen-already-live")
+        let states: [(String, [ViewerSessionEvent])] = [
+            ("status-gave-up", [.canvasReady, .sessionEnded, .gaveUp]),
+            ("status-stopped-by-host", [.canvasReady, .stoppedByHost(
+                reasonLine: ViewerSessionFailureCopy.line(for: .stoppedByHost, hostLabel: hostName))]),
+            ("status-host-screen-refused", [.hostScreenConnectEnded(
+                reasonLine: ViewerSessionFailureCopy.line(for: .hostScreenRefused(reason: "host-screen-presence-declined"),
+                                                          hostLabel: hostName),
+                offersVirtualDisplay: false, screenNeverCameUp: true)]),
+            ("status-host-screen-private-desktop", [.hostScreenConnectEnded(
+                reasonLine: ViewerSessionFailureCopy.line(for: .hostScreenRefused(reason: "host-screen-presence-declined"),
+                                                          hostLabel: hostName),
+                offersVirtualDisplay: true, screenNeverCameUp: true)]),
+            ("status-unverified-host", [.unverifiedHostConnectEnded(
+                reasonLine: ViewerSessionFailureCopy.line(for: .unverifiedHost, hostLabel: hostName))])
+        ]
+        for (name, events) in states {
+            var fixture = ViewerSessionStateMachine(hostName: hostName)
+            for event in events { fixture.handle(event) }
+            write(name, SessionChromeRenderPreview.renderOverlay(
+                .statusPanel(fixture.status), scale: scale, to: url(name, scale, directory)
+            ))
+        }
+
+        let refusalLine = DisplayCountRefusalCopy.line(reason: "display-count-exceeds-host-limit", hostLabel: hostName)
         write("notice", SessionChromeRenderPreview.renderOverlay(
             .notice(refusalLine), scale: scale, to: url("notice", scale, directory)
         ))
@@ -100,6 +120,35 @@ enum RenderChromeVerb {
             scale: scale,
             to: url("hud-flagged", scale, directory)
         ))
+
+        // An address too wide for its row: the host gives up its middle and
+        // the ":port" stays whole.
+        write("hud-long-address", SessionChromeRenderPreview.renderOverlay(
+            .diagnostics(
+                blocks: diagnosticsBlocks(
+                    isAttentionWorthy: false, hostAddress: "render-node-west-wing-07.tail1234.ts.net:7777"
+                ),
+                isFlagged: false
+            ),
+            scale: scale,
+            to: url("hud-long-address", scale, directory)
+        ))
+
+        // A panel shorter than its readings, scrolled to the top, partway and
+        // to the end: a row is cut at the padding, never at the border.
+        let scrollingBlocks = diagnosticsBlocks(isAttentionWorthy: false)
+        let scrollingHeight = 360.0
+        let furthest = SessionChromeRenderPreview.diagnosticsSize(blocks: scrollingBlocks).height - scrollingHeight
+        for (name, offset) in [("top", 0.0), ("middle", 331.0), ("bottom", furthest)] {
+            write("hud-scrolled-\(name)", SessionChromeRenderPreview.renderDiagnosticsViewport(
+                blocks: scrollingBlocks,
+                width: SessionChromeRenderPreview.diagnosticsSize(blocks: scrollingBlocks).width,
+                height: scrollingHeight,
+                offset: offset,
+                scale: scale,
+                to: url("hud-scrolled-\(name)", scale, directory)
+            ))
+        }
 
         write("strip-handle", SessionChromeRenderPreview.renderOverlay(
             .stripHandle, scale: scale, to: url("strip-handle", scale, directory)
@@ -145,6 +194,26 @@ enum RenderChromeVerb {
             scale: scale,
             to: url("composite-live", scale, directory)
         ))
+
+        for (name, target) in [("strip-action-tooltip", ShortcutStripTooltipTarget.action(.showDesktop)),
+                               ("strip-pin-tooltip", .pin), ("strip-handle-tooltip", .handle)] {
+            var tooltipState = liveState
+            if target != .handle {
+                tooltipState.toggleStripRequested(now: 0)
+                tooltipState.pointerOnStrip(isOnHandleSpot: false, now: 0)
+            } else {
+                tooltipState.pointerOverHandle(true, now: 0)
+                tooltipState.pointerOnStrip(isOnHandleSpot: true, now: 0)
+                _ = tooltipState.escapePressed()
+                tooltipState.pointerOverHandle(true, now: 0)
+            }
+            tooltipState.pointerRests(onTooltipTarget: target, now: 0)
+            tooltipState.tick(now: ShortcutStripTooltip.delaySeconds)
+            write(name, SessionChromeRenderPreview.renderComposite(
+                state: tooltipState, hostName: hostName, windowWidth: windowWidth, windowHeight: windowHeight,
+                scale: scale, to: url(name, scale, directory)
+            ))
+        }
 
         // A fourth composite: a fresh dial, before a first frame has ever
         // arrived -- the opaque scrim case, with no frozen picture to mark
@@ -205,11 +274,11 @@ enum RenderChromeVerb {
     /// itself would flag, so an unflagged render never shows a warn-worthy
     /// drop count inside a plain border, a combination the real HUD never
     /// draws.
-    private static func diagnosticsBlocks(isAttentionWorthy: Bool) -> [SessionHUDBlock] {
+    private static func diagnosticsBlocks(isAttentionWorthy: Bool, hostAddress: String? = nil) -> [SessionHUDBlock] {
         var machine = ViewerSessionStateMachine(hostName: hostName)
         machine.handle(.canvasReady)
         return SessionHUDPanel.blocks(
-            telemetry: diagnosticsTelemetry(isAttentionWorthy: isAttentionWorthy),
+            telemetry: diagnosticsTelemetry(isAttentionWorthy: isAttentionWorthy, hostAddress: hostAddress),
             session: machine.status
         )
     }
@@ -217,7 +286,7 @@ enum RenderChromeVerb {
     /// The reading itself, kept separate from `diagnosticsBlocks()` so a
     /// composite that carries `SessionChromeState`'s own telemetry, rather
     /// than a bare block list, can build from the same numbers.
-    private static func diagnosticsTelemetry(isAttentionWorthy: Bool = true) -> SessionHUDSnapshot {
+    private static func diagnosticsTelemetry(isAttentionWorthy: Bool = true, hostAddress: String? = nil) -> SessionHUDSnapshot {
         var clientMetrics = SessionMetrics()
         clientMetrics.record(stage: .receive, startedAtNanoseconds: 0, endedAtNanoseconds: 3_200_000)
         clientMetrics.record(stage: .decode, startedAtNanoseconds: 0, endedAtNanoseconds: 4_100_000)
@@ -258,7 +327,7 @@ enum RenderChromeVerb {
             presentCompletionP50Nanoseconds: 4_600_000,
             presentationHoldNanoseconds: 2_300_000,
             hostName: hostName,
-            hostAddress: "\(hostName).tail1234.ts.net:7777",
+            hostAddress: hostAddress ?? "\(hostName).tail1234.ts.net:7777",
             endToEndLatencyTrend: SessionHUDTrend(samples: [14, 16, 15, 19, 18.5, 17, 18.5]),
             videoInBitrateTrend: SessionHUDTrend(samples: [38, 40, 41.5, 39, 42, 41.5]),
             fpsTrend: SessionHUDTrend(samples: [59, 58, 60, 57, 58.4]),

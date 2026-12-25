@@ -18,7 +18,7 @@ private func sentNoCanvasRequest(_ transport: ScriptedClientTransport) async -> 
 /// its screens on the same connection, and never on a canvas by itself.
 func testOfferedHostScreenStartTests() async {
     let builtin = offeredEntry(1, label: "Built-in Display", identity: "builtin-id")
-    let external = offeredEntry(2, label: "LS27A800U", identity: "external-id")
+    let external = offeredEntry(2, label: "Desk Monitor", identity: "external-id")
     let geometry = SessionSurfaceGeometry(logicalWidth: 1512, logicalHeight: 982, backingScale: 2.0)
     let ticket = Data([0x07])
 
@@ -86,7 +86,7 @@ func testOfferedHostScreenStartTests() async {
         expect(await sentNoCanvasRequest(transport), "an empty offer never falls back to a canvas")
         expect(
             HostScreenRefusalCopy.line(reason: HostScreenRefusalCopy.noneAvailableReason)
-                == "The host has no screen available to share right now.",
+                == "That machine has no screen to share right now. Trying again asks for its screen once more.",
             "and says so in the words the person reads"
         )
         print("PASS: no host screen and no canvas ends the start with the no-screen message")
@@ -149,7 +149,7 @@ func testOfferedHostScreenStartTests() async {
         let menu = ScreenMenuPlan.items(displays: [builtin], selectedToken: builtin.opaqueToken, canvasAvailable: false)
         expect(
             menu.map(\.title) == ["Built-in Display"],
-            "the Screen menu hides Virtual Display when the host offers none, got \(menu.map(\.title))"
+            "the Screen menu hides Private Desktop when the host offers none, got \(menu.map(\.title))"
         )
         let startWith = ScreenMenuPlan.startWithMenu(
             preference: .hostScreenWhenOffered, offeredHostScreens: [builtin],
@@ -169,6 +169,9 @@ func testOfferedHostScreenStartTests() async {
             withCanvas.buttons.contains { $0.action == .connectAsVirtualDisplay },
             "the ended panel offers a virtual display when the host has one"
         )
+        let unknownCanvas = machine.handle(.hostScreenConnectEnded(reasonLine: "x"))
+        expect(!unknownCanvas.buttons.contains { $0.action == .connectAsVirtualDisplay }, "an unknown capability never offers a private desktop")
+        expect(unknownCanvas.buttons.last?.action == .tryAgain, "the viewer can explicitly retry the same host screen request")
         let withoutCanvas = machine.handle(.hostScreenConnectEnded(reasonLine: "x", offersVirtualDisplay: false))
         expect(
             !withoutCanvas.buttons.contains { $0.action == .connectAsVirtualDisplay },
@@ -190,7 +193,7 @@ func testOfferedHostScreenStartTests() async {
             for: .canvasRefused(reason: CanvasRefusalReason.canvasNotOffered), hostLabel: "Mini"
         )
         expect(!row.contains("canvas-not-offered"), "on the row too, got \(row)")
-        expect(line.hasSuffix("from the Screen menu."), "the line names the Screen menu, got \(line)")
+        expect(unbound(line).hasSuffix("from the Screen menu."), "the line names the Screen menu, got \(line)")
         print("PASS: a host that does not offer a virtual display says so in words, naming the Screen menu")
     }
 }

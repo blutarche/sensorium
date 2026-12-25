@@ -30,9 +30,10 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
     private static let windowWidth: Int32 = 460
     private static let contentWidth = windowWidth - Int32(ViewerChromeMetrics.Space.xl) * 2
 
+    private static let tailscaleDownloadURL = "https://tailscale.com/download"
     private static let addressHintText = "Tailscale address, or a name like mini.local."
     private static let codeHintText =
-        "Shown by Sensorium Host on that machine under Show pairing code."
+        "The six digits Sensorium Host shows on that machine."
 
     public var loadTailnet: (() async -> TailnetDevicePickerState)?
     public var sendPairIntent: ((ViewerPairingDevice) async -> ViewerPairIntentAttempt)?
@@ -44,6 +45,23 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
     public var onCodeStepAbandoned: (() -> Void)?
     /// Hide Sensorium: every viewer window, not only this one.
     public var onHide: (() -> Void)?
+    /// Opens a web page in the person's browser: where Tailscale is downloaded.
+    public var onOpenURL: @MainActor (String) -> Void = { GtkURIOpener.open($0) }
+    /// The window is on screen, at the end of every `show()`.
+    public var onDidShow: (() -> Void)?
+    /// The update line's **Restart Now**.
+    public var onRestartNow: (() -> Void)?
+    /// The Sensorium menu's **Check for Updates…**.
+    public var onCheckForUpdates: (() -> Void)?
+    /// The Sensorium menu's **Check for Updates Automatically**, with the
+    /// value it is turned to.
+    public var onSetChecksAutomatically: ((Bool) -> Void)?
+    /// Whether automatic checks are on, which puts the two update items in
+    /// the Sensorium menu. Nil, and no items, in a build that does not
+    /// update itself.
+    public var checksForUpdatesAutomatically: Bool? {
+        didSet { menuBar.update(LinuxViewerMenu.bar(menuBarState)) }
+    }
 
     private let store: any SavedHostStoring
     private let window: GtkRef
@@ -53,6 +71,10 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
     private let pickerPage: GtkRef
     private let codePage: GtkRef
     private let renamePage: GtkRef
+    /// Beneath whichever step is showing, so it is never cleared with one.
+    private let updateLine: GtkRef
+    private let updateLabel: GtkRef
+    private let restartNowButton: GtkRef
 
     private var step: Step = .list
     private var model = YourMachinesWindowModel(hosts: [])
@@ -96,6 +118,7 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
     private var codeHint: GtkRef?
     private var messageHeadline: GtkRef?
     private var messageDetail: GtkRef?
+    private var messageGroup: GtkRef?
     private var pairButton: GtkRef?
     private var renameEntry: GtkRef?
 
@@ -121,13 +144,21 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         gtk_stack_add_named(sensorium_gtk_stack(stack), sensorium_gtk_widget(pickerPage), "picker")
         gtk_stack_add_named(sensorium_gtk_stack(stack), sensorium_gtk_widget(codePage), "code")
         gtk_stack_add_named(sensorium_gtk_stack(stack), sensorium_gtk_widget(renamePage), "rename")
+        let built = Self.buildUpdateLine()
+        updateLine = built.line
+        updateLabel = built.label
+        restartNowButton = built.button
         menuBar = GtkViewerMenuBar(window: window)
-        menuBar.update(LinuxViewerMenu.bar(Self.menuBarState))
         menuBar.onCommand = { [weak self] in self?.perform($0) }
         let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)
         gtk_box_append(sensorium_gtk_box(content), sensorium_gtk_widget(menuBar.widget))
         gtk_box_append(sensorium_gtk_box(content), sensorium_gtk_widget(stack))
+        gtk_box_append(sensorium_gtk_box(content), sensorium_gtk_widget(updateLine))
         gtk_window_set_child(sensorium_gtk_window(window), content)
+        menuBar.update(LinuxViewerMenu.bar(menuBarState))
+        let restartNow = GtkCallback { [weak self] in self?.onRestartNow?() }
+        windowCallbacks.append(restartNow)
+        gtkConnect(restartNowButton, "clicked", gtkClickedHandler, Unmanaged.passUnretained(restartNow).toOpaque())
 
         installRowMenuActions()
         installKeys()
@@ -137,7 +168,11 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
 
     /// The menus as macOS shows them while this window is in front: it can be
     /// minimized, but neither resized nor made full screen.
-    private static let menuBarState = ViewerMenuBarState(canFullScreen: false, zoomEnabled: false)
+    private var menuBarState: ViewerMenuBarState {
+        var state = ViewerMenuBarState(canFullScreen: false, zoomEnabled: false)
+        state.checksForUpdatesAutomatically = checksForUpdatesAutomatically
+        return state
+    }
 
     public func minimize() {
         gtk_window_minimize(sensorium_gtk_window(window))
@@ -161,6 +196,12 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
             onHide?()
         case .minimize:
             minimize()
+        case .checkForUpdates:
+            onCheckForUpdates?()
+        case .toggleAutomaticUpdates:
+            if let checksForUpdatesAutomatically {
+                onSetChecksAutomatically?(!checksForUpdatesAutomatically)
+            }
         default:
             break
         }
@@ -183,6 +224,53 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
             focusSelectedRow()
         }
         reloadTailnet()
+        onDidShow?()
+    }
+
+    // MARK: - The update line
+
+    /// The one line about updates, or none.
+    public func setUpdateLine(_ line: ViewerUpdateLine?) {
+        gtk_label_set_text(sensorium_gtk_label(updateLabel), line?.text ?? "")
+        if line?.isFailure == true {
+            gtk_widget_add_css_class(sensorium_gtk_widget(updateLabel), GtkViewerStyle.Class.warn)
+        } else {
+            gtk_widget_remove_css_class(sensorium_gtk_widget(updateLabel), GtkViewerStyle.Class.warn)
+        }
+        gtk_widget_set_visible(sensorium_gtk_widget(restartNowButton), line?.offersRestartNow == true ? 1 : 0)
+        gtk_widget_set_visible(sensorium_gtk_widget(updateLine), line == nil ? 0 : 1)
+        // macOS sets the line `Space.md` beneath the step and keeps the
+        // window's `Space.xl` inset below the line.
+        let bottom = Int32(line == nil ? ViewerChromeMetrics.Space.xl : ViewerChromeMetrics.Space.md)
+        for page in [listPage, pickerPage, codePage, renamePage] {
+            gtk_widget_set_margin_bottom(sensorium_gtk_widget(page), bottom)
+        }
+    }
+
+    package var updateLineWidget: UnsafeMutableRawPointer { updateLine }
+    package var updateLabelWidget: UnsafeMutableRawPointer { updateLabel }
+    package var restartNowWidget: UnsafeMutableRawPointer { restartNowButton }
+
+    /// The line `YourMachinesWindowController` draws beneath its steps: a
+    /// 12-point muted label, and **Restart Now** beside it, `Space.sm` apart
+    /// and centred on each other.
+    private static func buildUpdateLine() -> (line: GtkRef, label: GtkRef, button: GtkRef) {
+        let space = ViewerChromeMetrics.Space.self
+        let line = GtkWidgets.box(vertical: false, spacing: Int32(space.sm))
+        gtk_widget_set_size_request(sensorium_gtk_widget(line), contentWidth, -1)
+        gtk_widget_set_margin_start(sensorium_gtk_widget(line), Int32(space.xl))
+        gtk_widget_set_margin_end(sensorium_gtk_widget(line), Int32(space.xl))
+        gtk_widget_set_margin_bottom(sensorium_gtk_widget(line), Int32(space.xl))
+        let label = GtkWidgets.label("", cssClass: GtkViewerStyle.Class.detail)
+        let text = GtkWidgets.onTextLine(label, size: 12)
+        gtk_widget_set_valign(sensorium_gtk_widget(text), GTK_ALIGN_CENTER)
+        GtkWidgets.append(text, to: line)
+        let button = GtkWidgets.button(ViewerUpdateLine.restartNowTitle, cssClass: GtkViewerStyle.Class.secondary)
+        gtk_widget_set_valign(sensorium_gtk_widget(button), GTK_ALIGN_CENTER)
+        GtkWidgets.append(button, to: line)
+        gtk_widget_set_visible(sensorium_gtk_widget(button), 0)
+        gtk_widget_set_visible(sensorium_gtk_widget(line), 0)
+        return (line, label, button)
     }
 
     /// Takes the window away without ending anything. The picture is up, so
@@ -304,6 +392,7 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         codeHint = nil
         messageHeadline = nil
         messageDetail = nil
+        messageGroup = nil
         pairButton = nil
         renameEntry = nil
         // Given up before the widget holding it is torn down: the window
@@ -370,6 +459,13 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         if model.isEmpty {
             GtkWidgets.append(
                 GtkWidgets.onTextLine(
+                    GtkWidgets.label(YourMachinesWindowModel.emptyHeading, cssClass: GtkViewerStyle.Class.headline),
+                    size: 13
+                ),
+                to: listPage
+            )
+            GtkWidgets.append(
+                GtkWidgets.onTextLine(
                     GtkWidgets.label(YourMachinesWindowModel.emptySentence, cssClass: GtkViewerStyle.Class.muted),
                     size: 13
                 ),
@@ -416,24 +512,29 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
 
         let nameToDetailGap = Int32(space.xxs)
         let content = GtkWidgets.box(vertical: true, spacing: nameToDetailGap)
-        // The text stops short of where Cancel and the "\u{2026}" sit, shown
-        // or not, as on macOS: 8 from the edge, 24 for the "\u{2026}", 8, 64
-        // for Cancel, 8 -- less the 16 the row's own padding already gives.
-        let controlsWidth = space.xs + 24 + space.xs + 64 + space.xs
+        // The text stops short of the "\u{2026}", and of Cancel while it is on
+        // the row, as on macOS: 8 from the edge, 24 for the "\u{2026}", 8, then
+        // 64 for Cancel and 8 -- less the 16 the row's own padding already gives.
+        let moreWidth = space.xs + 24 + space.xs
+        let controlsWidth = row.offersCancel ? moreWidth + 64 + space.xs : moreWidth
         gtk_widget_set_margin_end(sensorium_gtk_widget(content), Int32(controlsWidth - space.md))
         let name = GtkWidgets.label(row.name, cssClass: GtkViewerStyle.Class.rowName, wraps: false)
         gtk_label_set_ellipsize(sensorium_gtk_label(name), PANGO_ELLIPSIZE_END)
         gtk_widget_set_halign(sensorium_gtk_widget(name), GTK_ALIGN_FILL)
         GtkWidgets.append(GtkWidgets.onTextLine(name, size: 14), to: content)
         if !row.detail.isEmpty {
+            // Top-aligned, with the dot centred in a slot one line tall, so it
+            // stays beside the first line when a long address wraps.
             let detailRow = GtkWidgets.box(vertical: false, spacing: nameToDetailGap)
-            if let dotClass = Self.cssClass(for: row.dot) {
-                GtkWidgets.append(GtkWidgets.dot(cssClass: dotClass), to: detailRow)
-            }
             GtkWidgets.append(
-                GtkWidgets.onTextLine(GtkWidgets.label(row.detail, cssClass: GtkViewerStyle.Class.rowDetail), size: 12),
+                GtkWidgets.dotSlot(cssClass: Self.cssClass(for: row.dot), lineSize: 12),
                 to: detailRow
             )
+            let detailLine = GtkWidgets.onTextLine(
+                GtkWidgets.label(row.detail, cssClass: GtkViewerStyle.Class.rowDetail), size: 12
+            )
+            gtk_widget_set_valign(sensorium_gtk_widget(detailLine), GTK_ALIGN_START)
+            GtkWidgets.append(detailLine, to: detailRow)
             GtkWidgets.append(detailRow, to: content)
         }
         gtk_button_set_child(sensorium_gtk_button(rowButton), sensorium_gtk_widget(content))
@@ -491,7 +592,7 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
             // action, reached from whichever ending is on screen.
             g_menu_append(
                 sensorium_g_menu(menu),
-                "Connect with a Virtual Display",
+                "Connect to a Private Desktop",
                 "machine.connect-virtual-display(\(index))"
             )
         }
@@ -510,9 +611,11 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         gtk_widget_add_controller(sensorium_gtk_widget(widget), sensorium_gtk_event_controller(gesture))
     }
 
-    private static func cssClass(for dot: YourMachinesRow.RowDot?) -> String? {
+    /// A machine nothing is known about draws a neutral dot, so every address
+    /// starts at the same place.
+    private static func cssClass(for dot: YourMachinesRow.RowDot?) -> String {
         switch dot {
-        case .none: return nil
+        case .none: return GtkViewerStyle.Class.dotUnknown
         case .online: return GtkViewerStyle.Class.dotOnline
         case .offline: return GtkViewerStyle.Class.dotOffline
         case .activity: return GtkViewerStyle.Class.dotActivity
@@ -617,7 +720,10 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         let host = store.load(hostPublicKey: hostPublicKey)
         GtkWidgets.append(
             GtkWidgets.onTextLine(
-                GtkWidgets.label(YourMachinesWindowModel.renameHeading, cssClass: GtkViewerStyle.Class.heading),
+                GtkWidgets.label(
+                    YourMachinesWindowModel.renameHeading(for: host?.displayName ?? ""),
+                    cssClass: GtkViewerStyle.Class.heading
+                ),
                 size: 20
             ),
             to: renamePage
@@ -638,13 +744,13 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         )
 
         let buttons = GtkWidgets.box(vertical: false, spacing: Int32(ViewerChromeMetrics.Space.md))
+        let cancel = GtkWidgets.button(YourMachinesWindowModel.renameCancelTitle, cssClass: GtkViewerStyle.Class.secondary)
+        onClick(cancel) { [weak self] in self?.cancelRename() }
+        GtkWidgets.append(cancel, to: buttons)
         let rename = GtkWidgets.button(YourMachinesWindowModel.renameConfirmTitle, cssClass: GtkViewerStyle.Class.primary)
         gtk_widget_set_receives_default(sensorium_gtk_widget(rename), 1)
         onClick(rename) { [weak self] in self?.confirmRename() }
         GtkWidgets.append(rename, to: buttons)
-        let cancel = GtkWidgets.button(YourMachinesWindowModel.renameCancelTitle, cssClass: GtkViewerStyle.Class.secondary)
-        onClick(cancel) { [weak self] in self?.cancelRename() }
-        GtkWidgets.append(cancel, to: buttons)
         GtkWidgets.append(buttons, to: renamePage)
         gtk_window_set_default_widget(sensorium_gtk_window(window), sensorium_gtk_widget(rename))
     }
@@ -686,37 +792,58 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         // probe this app does not do, and an implied filter it cannot back up
         // is worse than an honest, unfiltered list.
         GtkWidgets.append(
-            GtkWidgets.onTextLine(GtkWidgets.label("Add a Machine", cssClass: GtkViewerStyle.Class.heading), size: 20),
+            GtkWidgets.onTextLine(GtkWidgets.label("Add a machine", cssClass: GtkViewerStyle.Class.heading), size: 20),
             to: pickerPage
         )
-        GtkWidgets.append(
-            GtkWidgets.onTextLine(
-                GtkWidgets.label(
-                    "Every other machine on your tailnet appears here, whether or not Sensorium Host is running on it.",
-                    cssClass: GtkViewerStyle.Class.muted
+        // Said only where a list is coming or shown. Over an error or an empty
+        // tailnet it would promise machines the next line says are not there.
+        switch pickerState {
+        case .loading, .devices:
+            GtkWidgets.append(
+                GtkWidgets.onTextLine(
+                    GtkWidgets.label(
+                        "Every other machine on your tailnet appears here, whether or not Sensorium Host is running on it.",
+                        cssClass: GtkViewerStyle.Class.muted
+                    ),
+                    size: 13
                 ),
-                size: 13
-            ),
-            to: pickerPage
-        )
+                to: pickerPage
+            )
+        case .unreachable, .noOtherDevices:
+            break
+        }
 
         switch pickerState {
         case .loading:
             GtkWidgets.append(GtkWidgets.loadingSentence("Looking for machines on your tailnet\u{2026}"), to: pickerPage)
         case let .unreachable(reason):
-            // No "Open Tailscale" here: this platform has no app to open, and
-            // a button that cannot do anything is worse than none.
             GtkWidgets.append(
                 GtkWidgets.onTextLine(GtkWidgets.label(reason, cssClass: GtkViewerStyle.Class.bad), size: 13),
                 to: pickerPage
             )
+            // No "Open Tailscale": this platform has no app to open. With
+            // Tailscale not installed at all, the way on is the page it
+            // publishes, the same one the host's setup offers, above Look
+            // Again as the sentence reads.
+            if pickerState.isTailscaleNotInstalled {
+                let download = GtkWidgets.link("Download Tailscale", icon: .download)
+                onClick(download) { [weak self] in self?.onOpenURL(Self.tailscaleDownloadURL) }
+                GtkWidgets.append(download, to: pickerPage)
+            }
             appendLookAgain(to: pickerPage)
         case .noOtherDevices:
             GtkWidgets.append(
                 GtkWidgets.onTextLine(
+                    GtkWidgets.label("Nothing else is on your tailnet yet.", cssClass: GtkViewerStyle.Class.headline),
+                    size: 13
+                ),
+                to: pickerPage
+            )
+            GtkWidgets.append(
+                GtkWidgets.onTextLine(
                     GtkWidgets.label(
-                        "Nothing else is on your tailnet yet. Sign in to Tailscale on the machine you want to work "
-                            + "on, then choose Look Again.",
+                        "Sign in to Tailscale on the machine you want to work on, then choose "
+                            + "\(ViewerCopyWrapping.control("Look Again")).",
                         cssClass: GtkViewerStyle.Class.muted
                     ),
                     size: 13
@@ -753,13 +880,15 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         let content = GtkWidgets.box(vertical: true, spacing: Int32(ViewerChromeMetrics.Space.xxs))
         let title = GtkWidgets.label(row.title, cssClass: GtkViewerStyle.Class.rowName, wraps: false)
         let subtitle = GtkWidgets.label(row.subtitle, cssClass: GtkViewerStyle.Class.deviceSubtitle, wraps: false)
-        if !row.peer.isOnline {
-            gtk_widget_add_css_class(sensorium_gtk_widget(title), GtkViewerStyle.Class.offline)
-            gtk_widget_add_css_class(sensorium_gtk_widget(subtitle), GtkViewerStyle.Class.offline)
-        }
         gtk_label_set_ellipsize(sensorium_gtk_label(title), PANGO_ELLIPSIZE_END)
         GtkWidgets.append(GtkWidgets.onTextLine(title, size: 14), to: content)
-        GtkWidgets.append(GtkWidgets.onTextLine(subtitle, size: 11, mono: true), to: content)
+        // The address line is built as a saved machine's is, dot first.
+        let subtitleRow = GtkWidgets.box(vertical: false, spacing: Int32(ViewerChromeMetrics.Space.xxs))
+        GtkWidgets.append(GtkWidgets.dotSlot(cssClass: Self.cssClass(for: row.dot), lineSize: 12), to: subtitleRow)
+        let subtitleLine = GtkWidgets.onTextLine(subtitle, size: 12)
+        gtk_widget_set_valign(sensorium_gtk_widget(subtitleLine), GTK_ALIGN_START)
+        GtkWidgets.append(subtitleLine, to: subtitleRow)
+        GtkWidgets.append(subtitleRow, to: content)
         let button = gtkRef(gtk_button_new())
         GtkWidgets.takesNoKeyboardFocus(button)
         gtk_button_set_child(sensorium_gtk_button(button), sensorium_gtk_widget(content))
@@ -789,7 +918,8 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         GtkWidgets.append(
             GtkWidgets.onTextLine(
                 GtkWidgets.label(
-                    device.map { "Type the Code Shown on \($0.label)" } ?? "Type the Code Shown on That Machine",
+                    device.map { "Type the code shown on \(ViewerCopyWrapping.name($0.label))." }
+                        ?? "Type the machine\u{2019}s address and code.",
                     cssClass: GtkViewerStyle.Class.heading
                 ),
                 size: 20
@@ -806,14 +936,14 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
             )
         }
         if device == nil {
-            let entry = GtkWidgets.entry(placeholder: "mini.local", cssClass: GtkViewerStyle.Class.monoField)
+            let entry = GtkWidgets.entry(placeholder: "mini.local", cssClass: nil)
             GtkWidgets.setText(form.address, on: entry)
             let hint = Self.hint(Self.addressHintText)
             addressEntry = entry
             addressHint = hint
             onChanged(entry) { [weak self] in self?.formDidChange() }
             GtkWidgets.append(
-                Self.fieldGroup(label: "The address of the machine you want to add", field: entry, hint: hint),
+                Self.fieldGroup(label: "Address", field: entry, hint: hint),
                 to: codePage
             )
         }
@@ -824,29 +954,31 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         codeEntry = code
         codeHint = codeHintLabel
         onChanged(code) { [weak self] in self?.formDidChange() }
-        GtkWidgets.append(Self.fieldGroup(label: nil, field: code, hint: codeHintLabel), to: codePage)
+        GtkWidgets.append(Self.fieldGroup(label: "Pairing code", field: code, hint: codeHintLabel), to: codePage)
 
+        // The headline and the detail under it are one group, closer to each
+        // other than to the fields around them, and take no room until there is
+        // something to say.
         let headline = GtkWidgets.label("", cssClass: GtkViewerStyle.Class.headline)
         let detail = GtkWidgets.label("", cssClass: GtkViewerStyle.Class.detail)
         messageHeadline = headline
         messageDetail = detail
         gtk_widget_set_visible(sensorium_gtk_widget(headline), 0)
         gtk_widget_set_visible(sensorium_gtk_widget(detail), 0)
-        GtkWidgets.append(GtkWidgets.onTextLine(headline, size: 13), to: codePage)
-        GtkWidgets.append(GtkWidgets.onTextLine(detail, size: 12), to: codePage)
+        let message = GtkWidgets.box(vertical: true, spacing: Int32(ViewerChromeMetrics.Space.xxs))
+        GtkWidgets.append(GtkWidgets.onTextLine(headline, size: 13), to: message)
+        GtkWidgets.append(GtkWidgets.onTextLine(detail, size: 12), to: message)
+        gtk_widget_set_visible(sensorium_gtk_widget(message), 0)
+        messageGroup = message
+        GtkWidgets.append(message, to: codePage)
 
-        let name = GtkWidgets.entry(placeholder: "Studio", cssClass: nil)
+        let name = GtkWidgets.entry(placeholder: "Uses its address", cssClass: nil)
         GtkWidgets.setText(form.name, on: name)
         nameEntry = name
         onChanged(name) { [weak self] in self?.formDidChange() }
         GtkWidgets.append(Self.fieldGroup(label: "Name (optional)", field: name, hint: nil), to: codePage)
 
         let buttons = GtkWidgets.box(vertical: false, spacing: Int32(ViewerChromeMetrics.Space.md))
-        let pair = GtkWidgets.button("Pair", cssClass: GtkViewerStyle.Class.primary)
-        pairButton = pair
-        gtk_widget_set_receives_default(sensorium_gtk_widget(pair), 1)
-        onClick(pair) { [weak self] in self?.submit() }
-        GtkWidgets.append(pair, to: buttons)
         let back = GtkWidgets.link("Back", icon: .back)
         gtk_widget_set_valign(sensorium_gtk_widget(back), GTK_ALIGN_CENTER)
         onClick(back) { [weak self] in
@@ -854,6 +986,11 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
             self?.showList()
         }
         GtkWidgets.append(back, to: buttons)
+        let pair = GtkWidgets.button("Pair", cssClass: GtkViewerStyle.Class.primary)
+        pairButton = pair
+        gtk_widget_set_receives_default(sensorium_gtk_widget(pair), 1)
+        onClick(pair) { [weak self] in self?.submit() }
+        GtkWidgets.append(pair, to: buttons)
         GtkWidgets.append(buttons, to: codePage)
         // Once the button is inside the window: a window takes its default
         // widget only from a widget already under it.
@@ -972,6 +1109,9 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
             gtk_label_set_text(sensorium_gtk_label(messageDetail), detail)
             gtk_widget_set_visible(sensorium_gtk_widget(messageDetail), detail.isEmpty ? 0 : 1)
         }
+        if let messageGroup {
+            gtk_widget_set_visible(sensorium_gtk_widget(messageGroup), headline.isEmpty && detail.isEmpty ? 0 : 1)
+        }
     }
 
     private func setFieldsEditable(_ editable: Bool) {
@@ -994,9 +1134,10 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
         codeErrorsRevealed = true
         setFieldsEditable(false)
         refresh()
+        let heldName = ViewerCopyWrapping.name(submission.displayName)
         showMessage(
-            headline: "Asking \(submission.displayName) to accept this machine\u{2026}",
-            detail: "This takes a moment. Leave the code on \(submission.displayName)\u{2019}s screen "
+            headline: "Asking \(heldName) to accept this machine\u{2026}",
+            detail: "This takes a moment. Leave the code on \(heldName)\u{2019}s screen "
                 + "until this finishes.",
             tone: .info
         )
@@ -1028,6 +1169,7 @@ public final class GtkYourMachinesWindow: ViewerLaunchWindow {
                 self.showMessage(headline: copy.headline, detail: copy.detail, tone: .bad)
                 if let focus = self.entry(for: copy.focus) {
                     gtk_widget_grab_focus(sensorium_gtk_widget(focus))
+                    gtk_editable_set_position(sensorium_gtk_editable(focus), -1)
                 }
             }
         }

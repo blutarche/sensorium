@@ -59,6 +59,60 @@ enum SessionChromePainter {
     private static let dotSize: Double = Double(ViewerChromeMetrics.StatusDot.size)
     private static let dotRadius: Double = Double(ViewerChromeMetrics.StatusDot.radius)
 
+    static func tooltipSize(text: String, maxWidth: Double) -> (width: Double, height: Double) {
+        let available = max(1, maxWidth - tightGap * 2)
+        let textSize = CairoChromeText.measure(text, pointSize: stripTextSize, maxWidth: available)
+        return (min(maxWidth, ceil(textSize.width) + tightGap * 2), ceil(textSize.height) + tightGap * 2)
+    }
+
+    static func drawTooltip(text: String, in context: OpaquePointer, bounds: ViewerChromeRect) {
+        CairoChromeText.fill(context, bounds, radius: radius, color: ViewerPalette.chromeBg2)
+        CairoChromeText.stroke(context, bounds, radius: radius, color: ViewerPalette.chromeBorder2)
+        CairoChromeText.draw(text, in: context, x: tightGap, y: tightGap,
+                             pointSize: stripTextSize, color: ViewerPalette.ink,
+                             maxWidth: max(1, bounds.width - tightGap * 2))
+    }
+
+    static func stripTooltipTarget(
+        atX x: Double, y: Double, visibility: ShortcutStripVisibility, hostName: String, width: Double
+    ) -> ShortcutStripTooltipTarget? {
+        guard let hit = stripLayout(visibility: visibility, hostName: hostName, originX: 0, originY: 0, width: width)
+            .first(where: { $0.rect.contains(x: x, y: y) })?.hit else { return nil }
+        switch hit {
+        case let .action(action): return .action(action)
+        case .pin: return .pin
+        case .confirm, .cancel: return nil
+        }
+    }
+
+    static func stripTooltipLayout(
+        state: SessionChromeState, hostName: String, windowWidth: Double, windowHeight: Double, barTop: Double
+    ) -> (text: String, rect: ViewerChromeRect)? {
+        guard let target = state.stripTooltip else { return nil }
+        let item: ViewerChromeRect
+        switch target {
+        case .handle:
+            item = WaylandOverlayLayout.stripHandle(windowWidth: windowWidth, contentWidth: handleWidth,
+                                                    contentHeight: handleHeight).offset(y: barTop)
+        case .action, .pin:
+            let strip = WaylandOverlayLayout.shortcutStrip(windowWidth: windowWidth, contentHeight: stripHeight)
+                .offset(y: barTop)
+            guard let entry = stripLayout(visibility: state.strip.visibility, hostName: hostName,
+                                          originX: strip.x, originY: strip.y, width: strip.width).first(where: {
+                switch ($0.hit, target) {
+                case let (.action(action), .action(expected)): return action == expected
+                case (.pin, .pin): return true
+                default: return false
+                }
+            }) else { return nil }
+            item = entry.rect
+        }
+        let text = target.text(hostName: hostName, isPinned: state.strip.isPinned)
+        let size = tooltipSize(text: text, maxWidth: max(1, windowWidth - WaylandOverlayLayout.tooltipGap * 2))
+        return (text, WaylandOverlayLayout.tooltip(below: item, width: size.width, height: size.height,
+                                                  windowWidth: windowWidth, windowHeight: windowHeight))
+    }
+
     // MARK: - Status panel
 
     /// How far the eyebrow's own text reaches below `top`, once the square
@@ -138,7 +192,7 @@ enum SessionChromePainter {
             x: bounds.x + inset + dotSize + tightGap,
             y: eyebrowY,
             pointSize: eyebrowSize,
-            color: ViewerPalette.muted2,
+            color: ViewerPalette.muted,
             mono: true,
             weight: eyebrowWeight,
             tracking: eyebrowTracking
@@ -220,16 +274,16 @@ enum SessionChromePainter {
 
     // MARK: - Transient notice
 
-    /// The label wraps at this width, the same as `ViewerTransientNoticeView`
-    /// on macOS -- not a fixed panel width, so a short refusal draws a small
-    /// banner rather than one padded out to 420 regardless of what it says.
+    /// The label is this wide whatever it says, as `ViewerTransientNoticeView`
+    /// sets it, so the dismiss control is where the eye already is the next
+    /// time a notice shows. The banner is as tall as the label wraps to.
     static let noticeMaxTextWidth: Double = Double(ViewerChromeMetrics.Notice.maxTextWidth)
     static let noticeDismissSize: Double = Double(ViewerChromeMetrics.Notice.dismissHitSize)
 
     static func noticeSize(line: String) -> (width: Double, height: Double) {
         let text = CairoChromeText.measure(line, pointSize: detailSize, weight: detailWeight, maxWidth: noticeMaxTextWidth)
-        let width = gap + text.width + tightGap + noticeDismissSize + gap
-        let height = max(text.height, noticeDismissSize) + gap * 2
+        let width = gap + noticeMaxTextWidth + tightGap + noticeDismissSize + gap
+        let height = text.height + gap * 2
         return (width, height)
     }
 
@@ -267,7 +321,7 @@ enum SessionChromePainter {
             centreX: dismissRect.x + dismissRect.width / 2,
             centreY: dismissRect.y + dismissRect.height / 2,
             size: 8,
-            color: ViewerPalette.muted
+            color: ViewerPalette.ink
         )
     }
 
@@ -275,7 +329,14 @@ enum SessionChromePainter {
 
     static let diagnosticsWidth: Double = Double(ViewerChromeMetrics.Diagnostics.width)
 
-    static func diagnosticsSize(blocks: [SessionHUDBlock]) -> (width: Double, height: Double) {
+    /// What a row, note or sparkline has to lay out in on a panel `panelWidth`
+    /// wide: the left inset, and on the right the room the scroll thumb and its
+    /// clearance take -- `SessionHUDView.contentWidth` on macOS.
+    static func diagnosticsContentWidth(_ panelWidth: Double = diagnosticsWidth) -> Double {
+        panelWidth - gap - Double(ViewerChromeMetrics.Diagnostics.contentTrailingInset)
+    }
+
+    static func diagnosticsSize(blocks: [SessionHUDBlock], width: Double = diagnosticsWidth) -> (width: Double, height: Double) {
         var height = gap
         for block in blocks {
             if let title = block.title {
@@ -286,13 +347,13 @@ enum SessionChromePainter {
             }
             switch block {
             case let .section(section):
-                height += sectionHeight(section, width: diagnosticsWidth - gap * 2, isNarrow: false)
+                height += sectionHeight(section, width: diagnosticsContentWidth(width), isNarrow: false)
             case let .columns(_, left, right):
                 // The same halved, gutter-short column `drawDiagnostics`
                 // actually draws into -- a note here still measured against
                 // the full panel width would wrap to fewer lines than the
                 // narrower column really holds, undersizing the panel below.
-                let columnWidth = (diagnosticsWidth - gap * 2 - columnGutter) / 2
+                let columnWidth = (diagnosticsContentWidth(width) - columnGutter) / 2
                 height += max(
                     sectionHeight(left, width: columnWidth, isNarrow: true),
                     sectionHeight(right, width: columnWidth, isNarrow: true)
@@ -300,7 +361,7 @@ enum SessionChromePainter {
             }
             height += groupGap
         }
-        return (diagnosticsWidth, blocks.isEmpty ? height + gap : height - groupGap + gap)
+        return (width, blocks.isEmpty ? height + gap : height - groupGap + gap)
     }
 
     /// `width` is the section's own drawn width -- the full panel width for a
@@ -333,15 +394,28 @@ enum SessionChromePainter {
         return height - rowGap
     }
 
+    private static func valueWidth(_ text: String) -> Double {
+        CairoChromeText.measure(
+            text, pointSize: rowSize, mono: true, weight: hudValueWeight, tabularFigures: true
+        ).width
+    }
+
     private static func rowLayout(_ row: SessionHUDRow, width: Double, isNarrow: Bool) -> SessionHUDRowLayout.Row {
         SessionHUDRowLayout.layout(
-            valueWidth: CairoChromeText.measure(
-                row.value, pointSize: rowSize, mono: true, weight: hudValueWeight, tabularFigures: true
-            ).width,
+            valueWidth: valueWidth(row.value),
             columnWidth: width,
             isNarrow: isNarrow,
             showsSparkline: (row.trend?.count ?? 0) >= 2
         )
+    }
+
+    /// The text a row's value is drawn with: the value itself, or for an
+    /// address too wide for its room, the host shortened in its middle with
+    /// the ":port" kept whole, as `SessionHUDView` shows it.
+    static func displayedValue(_ row: SessionHUDRow, width: Double, isNarrow: Bool) -> String {
+        guard row.truncation == .middleKeepingPort else { return row.value }
+        let room = rowLayout(row, width: width, isNarrow: isNarrow).value.width
+        return SessionHUDAddressFit.fitting(row.value, width: room, measure: valueWidth)
     }
 
     /// One line, label and value alike: a value too wide for its column is
@@ -366,6 +440,12 @@ enum SessionChromePainter {
         CairoChromeText.measure(link.title, pointSize: rowSize, weight: linkWeight)
     }
 
+    /// Whether `y`, measured down a diagnostics panel `panelHeight` tall, is
+    /// inside the readings rather than in the padding they are clipped at.
+    static func diagnosticsReadingsContain(y: Double, panelHeight: Double) -> Bool {
+        y >= gap && y < panelHeight - gap
+    }
+
     /// Where `drawDiagnostics` puts each link inside `bounds`, found by
     /// running the same drawing against a scratch pixel.
     static func diagnosticsLinkLayouts(blocks: [SessionHUDBlock], bounds: ViewerChromeRect) -> [SessionHUDLinkLayout] {
@@ -384,7 +464,8 @@ enum SessionChromePainter {
         blocks: [SessionHUDBlock],
         in context: OpaquePointer,
         bounds: ViewerChromeRect,
-        isFlagged: Bool
+        isFlagged: Bool,
+        scrollOffset: Double = 0
     ) -> [SessionHUDLinkLayout] {
         var links: [SessionHUDLinkLayout] = []
         CairoChromeText.fill(context, bounds, radius: radius, color: ViewerPalette.chromeBg2)
@@ -392,7 +473,17 @@ enum SessionChromePainter {
             context, bounds, radius: radius,
             color: isFlagged ? ViewerPalette.warn : ViewerPalette.chromeBorder2
         )
-        var y = bounds.y + gap
+        let viewport = DiagnosticsViewport(
+            contentHeight: diagnosticsSize(blocks: blocks, width: bounds.width).height,
+            viewportHeight: bounds.height,
+            offset: scrollOffset
+        )
+        cairo_save(context)
+        // Readings scroll out of view at the padding, not at the border, as
+        // `SessionHUDView`'s scroll view sits inside it.
+        cairo_rectangle(context, bounds.x + 1, bounds.y + gap, max(0, bounds.width - 2), max(0, bounds.height - gap * 2))
+        cairo_clip(context)
+        var y = bounds.y + gap - viewport.offset
         for block in blocks {
             if let title = block.title {
                 y += CairoChromeText.draw(
@@ -401,7 +492,7 @@ enum SessionChromePainter {
                     x: bounds.x + gap,
                     y: y,
                     pointSize: eyebrowSize,
-                    color: ViewerPalette.muted2,
+                    color: ViewerPalette.muted,
                     mono: true,
                     weight: eyebrowWeight,
                     tracking: eyebrowTracking
@@ -414,12 +505,12 @@ enum SessionChromePainter {
                     in: context,
                     x: bounds.x + gap,
                     y: y,
-                    width: bounds.width - gap * 2,
+                    width: diagnosticsContentWidth(bounds.width),
                     isNarrow: false,
                     links: &links
                 )
             case let .columns(_, left, right):
-                let columnWidth = (bounds.width - gap * 2 - columnGutter) / 2
+                let columnWidth = (diagnosticsContentWidth(bounds.width) - columnGutter) / 2
                 let leftBottom = drawSection(
                     left, in: context, x: bounds.x + gap, y: y, width: columnWidth, isNarrow: true, links: &links
                 )
@@ -430,6 +521,20 @@ enum SessionChromePainter {
                 y = max(leftBottom, rightBottom)
             }
             y += groupGap
+        }
+        cairo_restore(context)
+        if let thumb = viewport.thumb {
+            CairoChromeText.fill(
+                context,
+                ViewerChromeRect(
+                    x: bounds.x + bounds.width - Double(ViewerChromeMetrics.Diagnostics.scrollThumbTrailingInset
+                        + ViewerChromeMetrics.Diagnostics.scrollThumbWidth),
+                    y: bounds.y + thumb.y + 2,
+                    width: Double(ViewerChromeMetrics.Diagnostics.scrollThumbWidth),
+                    height: max(0, thumb.height - 4)
+                ),
+                radius: 1.5, color: ViewerPalette.muted
+            )
         }
         return links
     }
@@ -451,7 +556,7 @@ enum SessionChromePainter {
             x: x,
             y: cursor,
             pointSize: titleSize,
-            color: ViewerPalette.muted2,
+            color: ViewerPalette.muted,
             mono: true,
             weight: eyebrowWeight,
             tracking: Double(ViewerChromeMetrics.Tracking.widest) * titleSize
@@ -474,7 +579,7 @@ enum SessionChromePainter {
             let valueColor = row.tone.map(ViewerPalette.color(for:))
                 ?? (row.isStale ? ViewerPalette.muted : ViewerPalette.ink)
             CairoChromeText.draw(
-                row.value,
+                displayedValue(row, width: width, isNarrow: isNarrow),
                 in: context,
                 x: x + layout.value.x,
                 y: cursor,
@@ -506,7 +611,7 @@ enum SessionChromePainter {
                     x: x + layout.noteIndent,
                     y: cursor + rowGap,
                     pointSize: rowSize,
-                    color: ViewerPalette.muted2,
+                    color: ViewerPalette.muted,
                     weight: hudNoteWeight,
                     maxWidth: layout.noteWidth
                 )
@@ -537,7 +642,7 @@ enum SessionChromePainter {
                 x: x,
                 y: cursor,
                 pointSize: rowSize,
-                color: ViewerPalette.muted2,
+                color: ViewerPalette.muted,
                 weight: hudNoteWeight,
                 maxWidth: width
             ) + rowGap
@@ -582,11 +687,9 @@ enum SessionChromePainter {
     /// `ShortcutStripIconButton.size` and `ShortcutStripView.clusterHeight`
     /// on macOS.
     private static let stripButtonHeight: Double = Double(ViewerChromeMetrics.Strip.actionButtonHeight)
-    /// Confirm and cancel are always this tall and never accented, whichever
-    /// of the two proceeds -- `ShortcutStripButton` on macOS draws both the
-    /// same way.
+    /// Confirm and cancel are always this tall -- `ShortcutStripButton` on
+    /// macOS -- and the one that goes ahead is the accent-filled default.
     private static let confirmButtonHeight: Double = Double(ViewerChromeMetrics.Strip.confirmButtonHeight)
-    private static let stripButtonMinimumWidth: Double = 56
     /// The question's own face -- `ShortcutStripView.question` is 12, regular.
     private static let stripTextSize: Double = 12
     /// The host name label at the bar's leading edge -- `hostNameLabel` on
@@ -647,19 +750,24 @@ enum SessionChromePainter {
             let confirmRight = stripLayout(visibility: visibility, hostName: hostName, originX: 0, originY: 0)
                 .filter { $0.hit != .pin }
                 .map { $0.rect.x + $0.rect.width }
-                .max() ?? stripButtonMinimumWidth
+                .max() ?? 0
             return (max(clustersWidth, confirmRight + gap), stripHeight)
         }
         return (clustersWidth, stripHeight)
     }
 
-    private static func confirmButtonWidth(_ title: String) -> Double {
-        let text = CairoChromeText.measure(title, pointSize: buttonTitleSize).width
-        return max(stripButtonMinimumWidth, text + tightGap * 2)
+    /// Only as wide as the title and the padding either side of it need, as
+    /// `ShortcutStripButton.intrinsicContentSize` has it: no minimum, so a
+    /// short title like "Lock" gives a narrow button.
+    private static func confirmButtonWidth(_ title: String, isDefault: Bool) -> Double {
+        let text = CairoChromeText.measure(
+            title, pointSize: buttonTitleSize, weight: isDefault ? buttonWeight : .regular
+        ).width
+        return text.rounded(.up) + gap * 2
     }
 
-    /// The confirm row's own left edge -- question, then confirm, then
-    /// cancel -- centred as one group across `width` when the real bar width
+    /// The confirm row's own left edge -- question, then Cancel, then the
+    /// action that goes ahead -- centred as one group across `width` when the real bar width
     /// is known, the way `confirmRow` is centred on `bar` on macOS; held to
     /// the strip's own leading edge, as every other row on it is, when only
     /// the row's natural width is being measured (`stripSize`, sizing an
@@ -790,8 +898,8 @@ enum SessionChromePainter {
         let clusters = stripClusters(hostName: hostName, originX: originX, originY: originY, width: width).clusters
         if case let .confirming(action) = visibility, let question = action.confirmation(hostName: hostName) {
             let questionWidth = CairoChromeText.measure(question.question, pointSize: stripTextSize).width
-            let confirmWidth = confirmButtonWidth(question.confirmTitle)
-            let cancelWidth = confirmButtonWidth(question.cancelTitle)
+            let confirmWidth = confirmButtonWidth(question.confirmTitle, isDefault: true)
+            let cancelWidth = confirmButtonWidth(question.cancelTitle, isDefault: false)
             let groupLeft = originX + confirmRowLeft(
                 questionWidth: questionWidth, confirmWidth: confirmWidth, cancelWidth: cancelWidth, width: width
             )
@@ -799,20 +907,20 @@ enum SessionChromePainter {
             // `ShortcutStripView.confirmRow.spacing` -- `ViewerDesign.Space.xs`,
             // the same 8 this row already carries as `tightGap` -- between
             // every one of the row's three pieces, question included.
-            let confirmX = groupLeft + questionWidth + tightGap
-            let cancelX = confirmX + confirmWidth + tightGap
+            let cancelX = groupLeft + questionWidth + tightGap
+            let confirmX = cancelX + cancelWidth + tightGap
             let pin: [(hit: ShortcutStripHit, rect: ViewerChromeRect, title: String)] =
                 (clusters.last?.buttons ?? []).map { ($0.hit, $0.rect, $0.title) }
             return [
                 (
-                    .confirm,
-                    ViewerChromeRect(x: confirmX, y: top, width: confirmWidth, height: confirmButtonHeight),
-                    question.confirmTitle
-                ),
-                (
                     .cancel,
                     ViewerChromeRect(x: cancelX, y: top, width: cancelWidth, height: confirmButtonHeight),
                     question.cancelTitle
+                ),
+                (
+                    .confirm,
+                    ViewerChromeRect(x: confirmX, y: top, width: confirmWidth, height: confirmButtonHeight),
+                    question.confirmTitle
                 )
             ] + pin
         }
@@ -857,7 +965,7 @@ enum SessionChromePainter {
         // stays, as it does on macOS.
         let clusters = confirmation == nil ? layout.clusters : Array(layout.clusters.suffix(1))
         for cluster in clusters {
-            CairoChromeText.fill(context, cluster.pill, radius: clusterRadius, color: ViewerPalette.chromeBg.withAlpha(0.55))
+            CairoChromeText.fill(context, cluster.pill, radius: clusterRadius, color: ViewerPalette.bg4)
             for entry in cluster.buttons {
                 guard let glyph = stripGlyph(for: entry.hit, isPinned: isPinned) else { continue }
                 let box = ShortcutStripGlyph.box
@@ -872,8 +980,8 @@ enum SessionChromePainter {
         }
         guard let question = confirmation else { return }
         let size = CairoChromeText.measure(question.question, pointSize: stripTextSize)
-        let confirmWidth = confirmButtonWidth(question.confirmTitle)
-        let cancelWidth = confirmButtonWidth(question.cancelTitle)
+        let confirmWidth = confirmButtonWidth(question.confirmTitle, isDefault: true)
+        let cancelWidth = confirmButtonWidth(question.cancelTitle, isDefault: false)
         let left = bounds.x + confirmRowLeft(
             questionWidth: size.width, confirmWidth: confirmWidth, cancelWidth: cancelWidth, width: bounds.width
         )
@@ -888,18 +996,25 @@ enum SessionChromePainter {
         for entry in stripLayout(
             visibility: visibility, hostName: hostName, originX: bounds.x, originY: bounds.y, width: bounds.width
         ) where entry.hit == .confirm || entry.hit == .cancel {
-            // Never accented, whichever of the two proceeds.
+            // The action that goes ahead is filled with the accent, as the
+            // default button is on every other step.
+            let isDefault = entry.hit == .confirm
+            let weight: CairoFontWeight = isDefault ? buttonWeight : .regular
             CairoChromeText.fill(
-                context, entry.rect, radius: Double(ViewerChromeMetrics.Radius.base), color: ViewerPalette.bg4
+                context,
+                entry.rect,
+                radius: Double(ViewerChromeMetrics.Radius.base),
+                color: isDefault ? ViewerPalette.accent : ViewerPalette.bg4
             )
-            let titleSize = CairoChromeText.measure(entry.title, pointSize: buttonTitleSize)
+            let titleSize = CairoChromeText.measure(entry.title, pointSize: buttonTitleSize, weight: weight)
             CairoChromeText.draw(
                 entry.title,
                 in: context,
                 x: entry.rect.x + (entry.rect.width - titleSize.width) / 2,
                 y: entry.rect.y + (entry.rect.height - titleSize.height) / 2,
                 pointSize: buttonTitleSize,
-                color: ViewerPalette.ink
+                color: isDefault ? ViewerPalette.chromeBg : ViewerPalette.ink,
+                weight: weight
             )
         }
     }

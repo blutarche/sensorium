@@ -110,14 +110,30 @@ public enum ViewerChromeMetrics {
         public static let narrowLabelColumnWidth: CGFloat = 70
         public static let sparklineWidth: CGFloat = 64
         public static let sparklineHeight: CGFloat = 14
+        /// The scroll thumb is drawn by the panel itself rather than by a
+        /// scroll view, so its place is stated once for both the drawing and
+        /// the layout that keeps content clear of it.
+        public static let scrollThumbWidth: CGFloat = 3
+        public static let scrollThumbTrailingInset: CGFloat = 4
+        /// Clear space between the thumb and the frame of anything else on the
+        /// panel. A sparkline's stroke runs about 1 pt past its frame, and the
+        /// ink should still end 8 pt short of the thumb.
+        public static let scrollThumbClearance: CGFloat = 10
+        /// The right margin content stays out of, so nothing sits against the
+        /// thumb. It is wider than the left one, which has no thumb beside it.
+        public static var contentTrailingInset: CGFloat {
+            scrollThumbTrailingInset + scrollThumbWidth + scrollThumbClearance
+        }
     }
 
-    /// The Linux menu bar: the one GTK draws across Your Machines and the one
-    /// the session window paints, which must look the same.
+    /// The Linux menu bars share typography and surfaces; Your Machines uses
+    /// compact title spacing within its fixed-width window.
     public enum MenuBar {
         public static let height: CGFloat = 26
         public static let barPaddingX: CGFloat = 4
-        public static let itemPaddingX: CGFloat = 5
+        public static let itemPaddingX: CGFloat = 9
+        /// Your Machines retains a compact row within its fixed 460-point window.
+        public static let compactItemPaddingX: CGFloat = 5
         /// How far the open title's pill sits in from the bar's top and
         /// bottom: a whole pixel at 1x, 1.5x and 2x.
         public static let titleInsetY: CGFloat = 4

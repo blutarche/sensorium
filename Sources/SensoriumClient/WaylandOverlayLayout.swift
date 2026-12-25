@@ -62,12 +62,16 @@ public enum WaylandOverlayLayout {
     }
 
     /// Centred on both axes: the panel is the only thing on screen worth
-    /// reading while it is up.
+    /// reading while it is up. `leadingKeepClear` is how much of the window's
+    /// leading edge the diagnostics panel holds while it is shown: the panel
+    /// moves right of it when the window has room, as
+    /// `SessionHUDClearance.statusPanelOriginX` has it on macOS.
     public static func statusPanel(
         windowWidth: Double,
         windowHeight: Double,
         contentWidth: Double,
-        contentHeight: Double
+        contentHeight: Double,
+        leadingKeepClear: Double = 0
     ) -> ViewerChromeRect {
         let size = fitted(
             contentWidth: contentWidth,
@@ -75,8 +79,11 @@ public enum WaylandOverlayLayout {
             windowWidth: windowWidth,
             windowHeight: windowHeight
         )
+        let originX = SessionHUDClearance.statusPanelOriginX(
+            canvasWidth: windowWidth, panelWidth: size.width, keepClear: leadingKeepClear
+        )
         return ViewerChromeRect(
-            x: centredX(size.width, in: windowWidth),
+            x: max(edgeMargin, originX),
             y: max(edgeMargin, (windowHeight - size.height) / 2),
             width: size.width,
             height: size.height
@@ -108,6 +115,7 @@ public enum WaylandOverlayLayout {
     /// moves down by rather than sitting under.
     public static func diagnosticsHUD(
         windowWidth: Double,
+        windowHeight: Double = .greatestFiniteMagnitude,
         contentWidth: Double,
         contentHeight: Double,
         topInset: Double = 0
@@ -117,7 +125,7 @@ public enum WaylandOverlayLayout {
             x: diagnosticsMargin,
             y: topInset + diagnosticsMargin,
             width: width,
-            height: contentHeight
+            height: min(contentHeight, max(0, windowHeight - topInset - diagnosticsMargin * 2))
         )
     }
 
@@ -148,6 +156,47 @@ public enum WaylandOverlayLayout {
             width: contentWidth,
             height: contentHeight
         )
+    }
+
+    /// Between a strip tooltip and the item it names, and between the
+    /// tooltip and the window's side edges.
+    public static let tooltipGap: Double = Double(ViewerChromeMetrics.Space.xxs)
+
+    /// A strip tooltip: centred below `item`, above it when the window has no
+    /// room below, and held inside the window's side edges. On whole logical
+    /// units, as a subsurface's own position is, so the rect drawn into is
+    /// the rect on screen.
+    public static func tooltip(
+        below item: ViewerChromeRect,
+        width: Double,
+        height: Double,
+        windowWidth: Double,
+        windowHeight: Double
+    ) -> ViewerChromeRect {
+        let centred = item.x + (item.width - width) / 2
+        let x = max(tooltipGap, min(centred, windowWidth - tooltipGap - width))
+        var y = item.y + item.height + tooltipGap
+        if y + height > windowHeight {
+            y = item.y - tooltipGap - height
+        }
+        return ViewerChromeRect(x: x.rounded(.down), y: y.rounded(.down), width: width, height: height)
+    }
+
+    /// Whether a point in the window's logical units is on the spot the handle
+    /// takes while the strip is closed. An open strip hides the handle, but
+    /// the spot stays the pointer's way in -- see
+    /// `SessionChromeState.pointerOnStrip`.
+    public static func isOnStripHandleSpot(
+        x: Double,
+        y: Double,
+        windowWidth: Double,
+        handleWidth: Double,
+        handleHeight: Double,
+        barTop: Double
+    ) -> Bool {
+        stripHandle(windowWidth: windowWidth, contentWidth: handleWidth, contentHeight: handleHeight)
+            .offset(y: barTop)
+            .contains(x: x, y: y)
     }
 
     /// The band across the top a pinned, open strip claims, which the
@@ -228,5 +277,41 @@ public enum WaylandOverlayLayout {
             min(contentWidth, max(0, windowWidth - edgeMargin * 2)),
             min(contentHeight, max(0, windowHeight - edgeMargin * 2))
         )
+    }
+}
+
+/// Scroll coordinates stay local to diagnostics; none of this movement is
+/// forwarded to the remote desktop. The same offset maps drawing and links.
+package struct DiagnosticsViewport: Equatable, Sendable {
+    package let contentHeight: Double
+    package let viewportHeight: Double
+    package private(set) var offset: Double
+
+    package init(contentHeight: Double, viewportHeight: Double, offset: Double = 0) {
+        self.contentHeight = max(0, contentHeight)
+        self.viewportHeight = max(0, viewportHeight)
+        self.offset = min(max(0, offset), max(0, self.contentHeight - self.viewportHeight))
+    }
+
+    package mutating func scroll(deltaY: Double) {
+        offset = min(max(0, offset - deltaY), max(0, contentHeight - viewportHeight))
+    }
+
+    package mutating func consumeScroll(deltaY: Double, isOverDiagnostics: Bool) -> Bool {
+        guard isOverDiagnostics else { return false }
+        scroll(deltaY: deltaY)
+        return true
+    }
+
+    package func contentY(atViewportY y: Double) -> Double? {
+        guard y >= 0, y < viewportHeight else { return nil }
+        return y + offset
+    }
+
+    package var thumb: (y: Double, height: Double)? {
+        guard contentHeight > viewportHeight, viewportHeight > 0 else { return nil }
+        let height = min(viewportHeight, max(20, viewportHeight * viewportHeight / contentHeight))
+        let y = offset / (contentHeight - viewportHeight) * (viewportHeight - height)
+        return (y, height)
     }
 }

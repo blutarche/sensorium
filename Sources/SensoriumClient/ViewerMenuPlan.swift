@@ -243,6 +243,14 @@ public struct ViewerMenuRow: Equatable, Sendable, CustomStringConvertible {
 
 public enum ViewerMenuPlan {
     /// The fixed menus as they read before any window has had focus.
+    private static var unfocusedDimmingItems: [ViewerMenuItem] {
+        #if canImport(AppKit)
+        [ViewerMenuItem(title: "Dim When Unfocused", command: .submenu)]
+        #else
+        []
+        #endif
+    }
+
     public static let menus: [ViewerMenu] = fixedMenus(.initial)
 
     /// The whole bar, in order: the app menu, Edit, View, then the session's
@@ -360,8 +368,14 @@ public enum ViewerMenuPlan {
                 )
             ]
         }
+        var appearanceItems: [ViewerMenuItem] = []
+        #if canImport(AppKit)
+        appearanceItems = [ViewerMenuItem(title: "Appearance", command: .submenu, submenu: ViewerMenu(title: "Appearance", items: AppearancePreference.allCases.map {
+            ViewerMenuItem(title: $0.rawValue.capitalized, command: .submenu, isSelected: $0 == AppearancePreferenceStore().preference)
+        }))]
+        #endif
         return [
-            ViewerMenu(title: appName, items: [ViewerMenuItem(title: "About \(appName)", command: .about)] + updateItems + [
+            ViewerMenu(title: appName, items: [ViewerMenuItem(title: "About \(appName)", command: .about)] + updateItems + appearanceItems + [
                 .separator,
                 ViewerMenuItem(
                     title: "Your Machines\u{2026}",
@@ -389,7 +403,7 @@ public enum ViewerMenuPlan {
                 ViewerMenuItem(title: "Paste", command: .paste, keyEquivalent: "v", modifiers: [.command]),
                 ViewerMenuItem(title: "Select All", command: .selectAll, keyEquivalent: "a", modifiers: [.command])
             ]),
-            ViewerMenu(title: "View", items: [
+            ViewerMenu(title: "View", items: unfocusedDimmingItems + [
                 ViewerMenuItem(
                     title: fullScreen.title,
                     command: .toggleFullScreen,
@@ -434,7 +448,7 @@ public enum ViewerMenuPlan {
             ]),
             ViewerMenu(title: "Help", items: [
                 ViewerMenuItem(
-                    title: "Escape back to this machine: \(ViewerKeyNames.escapeGesture)",
+                    title: "Escape Back to This Machine: \(ViewerKeyNames.escapeGesture)",
                     command: .escapeGestureHint,
                     isEnabled: false
                 )

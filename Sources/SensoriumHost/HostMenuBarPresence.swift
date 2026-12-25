@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import Foundation
 import SensoriumCore
@@ -66,6 +67,9 @@ public final class HostMenuBarPresence: NSObject {
         self.onCheckForUpdates = onCheckForUpdates
         self.quit = quit
         self.activate = activate
+        super.init()
+        panel.followsMenuWidth = true
+        panel.onOpenSettings = { [weak self] url in self?.openSettings(url) }
     }
 
     /// Visible whenever anything is armed, independent of whether a
@@ -119,6 +123,7 @@ public final class HostMenuBarPresence: NSObject {
             button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             button.toolTip = presentation.headline
         }
+        panel.machineNames = status.namedMachines
         panel.presentation = presentation
         if alertsChanged || panel.frame.height != previousPanelHeight {
             rebuildMenu()
@@ -137,6 +142,7 @@ public final class HostMenuBarPresence: NSObject {
             return
         }
         menu.removeAllItems()
+        menu.addItem(AppAppearance.shared.menuItem())
         panel.frame = NSRect(origin: .zero, size: panel.fittingSize)
         let panelItem = NSMenuItem()
         panelItem.view = panel
@@ -156,29 +162,47 @@ public final class HostMenuBarPresence: NSObject {
         }
         if !armingLines.isEmpty {
             menu.addItem(.separator())
+            // One item however many machines are armed: macOS scrolls a long
+            // submenu itself, where a row per machine would grow the menu
+            // without bound. Turning a machine off revokes its Share host
+            // screen permission; the Stop item above ends only the live
+            // session.
+            let sharingItem = NSMenuItem(
+                title: "Sharing Host Screen (\(armingLines.count))",
+                action: nil,
+                keyEquivalent: ""
+            )
+            let submenu = NSMenu()
+            let caption = NSMenuItem(title: "Choose a machine to turn off", action: nil, keyEquivalent: "")
+            caption.isEnabled = false
+            submenu.addItem(caption)
             for line in armingLines {
-                let stateItem = NSMenuItem(
-                    title: "Sharing host screen with \(line.deviceName)",
-                    action: nil,
-                    keyEquivalent: ""
-                )
-                stateItem.isEnabled = false
-                menu.addItem(stateItem)
-                // Revokes the Share host screen permission; the Stop item
-                // above ends only the live session.
-                let turnOffItem = NSMenuItem(
-                    title: "Turn Off Share Host Screen for \(line.deviceName)",
+                let machineItem = NSMenuItem(
+                    title: line.deviceName,
                     action: #selector(turnOffSharing(_:)),
                     keyEquivalent: ""
                 )
-                turnOffItem.target = self
-                turnOffItem.representedObject = line.devicePublicKey
-                menu.addItem(turnOffItem)
+                machineItem.target = self
+                machineItem.state = .on
+                machineItem.representedObject = line.devicePublicKey
+                submenu.addItem(machineItem)
             }
+            submenu.addItem(.separator())
+            let turnOffAllItem = NSMenuItem(
+                title: "Turn Off for All Machines",
+                action: #selector(turnOffSharingForAll),
+                keyEquivalent: ""
+            )
+            turnOffAllItem.target = self
+            submenu.addItem(turnOffAllItem)
+            sharingItem.submenu = submenu
+            menu.addItem(sharingItem)
         }
-        if !presentation.alerts.isEmpty {
+        // An alert the panel already carries a button for is not listed again.
+        let listedAlerts = presentation.alerts.filter { !panel.showsButton(for: $0) }
+        if !listedAlerts.isEmpty {
             menu.addItem(.separator())
-            for alert in presentation.alerts {
+            for alert in listedAlerts {
                 let item = NSMenuItem(
                     title: alert.title,
                     action: #selector(openSettingsPane(_:)),
@@ -268,47 +292,79 @@ public final class HostMenuBarPresence: NSObject {
         onTurnOffSharing?(key)
     }
 
-    /// A template image, as the menu bar requires: macOS recolours it for a
-    /// light or dark bar and for the highlighted state, which a fixed palette
-    /// colour cannot follow. The shape, not the colour, is what distinguishes
-    /// the four states.
+    @objc
+    private func turnOffSharingForAll() {
+        for line in armingLines {
+            onTurnOffSharing?(line.devicePublicKey)
+        }
+    }
+
+    /// The Sensorium mark as a template image, as the menu bar requires: macOS
+    /// recolours it for a light or dark bar and for the highlighted state,
+    /// which a fixed palette colour cannot follow. Two screens, the near one
+    /// down and to the right of the far one, with a clear moat between them.
+    /// The near screen carries the state, so the shape, not the colour, is
+    /// what distinguishes the five states.
     private static func icon(for indicator: HostOperatorIndicator) -> NSImage {
         let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
-            let canvas = NSBezierPath(
-                roundedRect: NSRect(x: 1.5, y: 3.5, width: 13, height: 9),
-                xRadius: CanvasDesign.Radius.tight,
-                yRadius: CanvasDesign.Radius.tight
-            )
-            canvas.lineWidth = 1
-            NSColor.black.setStroke()
+            let radius: CGFloat = 1.5
+            // 16:10 like the logo's screens, the near one down and to the right.
+            let far = NSRect(x: 0.75, y: 6.5, width: 10.5, height: 6.5)
+            let near = far.offsetBy(dx: 4, dy: -3.5)
+            let moat: CGFloat = 1.5
             NSColor.black.setFill()
+            NSColor.black.setStroke()
+            NSBezierPath(roundedRect: far, xRadius: radius, yRadius: radius).fill()
+            let context = NSGraphicsContext.current
+            context?.compositingOperation = .clear
+            NSBezierPath(
+                roundedRect: near.insetBy(dx: -moat, dy: -moat),
+                xRadius: radius + moat,
+                yRadius: radius + moat
+            ).fill()
+            context?.compositingOperation = .sourceOver
+            let screen = NSBezierPath(roundedRect: near, xRadius: radius, yRadius: radius)
             switch indicator {
             case .idle:
-                canvas.stroke()
+                Self.strokeInside(near, radius: radius)
             case .waiting:
-                canvas.stroke()
-                for offset in stride(from: 0, through: 8, by: 4) {
-                    NSBezierPath(rect: NSRect(x: 4 + CGFloat(offset), y: 7, width: 2, height: 2)).fill()
+                Self.strokeInside(near, radius: radius)
+                for offset in stride(from: 0, through: 4.5, by: 2.25) {
+                    NSBezierPath(rect: NSRect(x: 7 + offset, y: 5.5, width: 1.5, height: 1.5)).fill()
                 }
             case .serving:
-                canvas.fill()
+                screen.fill()
             case .servingHostScreen:
-                // Filled like `.serving` plus a centre ring: distinct
+                // Filled like `.serving` plus a hollow centre: distinct
                 // enough to read at menu-bar size. The title text itself
                 // is `HostOperatorPresentation.menuBarTitle`, drawn by the
                 // status item that owns this image, not here.
-                canvas.fill()
-                NSColor.white.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 6.5, y: 6.5, width: 3, height: 3)).fill()
+                screen.fill()
+                context?.compositingOperation = .clear
+                NSBezierPath(ovalIn: NSRect(x: 8.5, y: 4.75, width: 3, height: 3)).fill()
+                context?.compositingOperation = .sourceOver
             case .attention:
-                canvas.stroke()
-                NSBezierPath(rect: NSRect(x: 7.5, y: 8, width: 1, height: 3)).fill()
-                NSBezierPath(rect: NSRect(x: 7.5, y: 5.5, width: 1, height: 1)).fill()
+                Self.strokeInside(near, radius: radius)
+                NSBezierPath(rect: NSRect(x: 9.5, y: 5.9, width: 1, height: 2)).fill()
+                NSBezierPath(rect: NSRect(x: 9.5, y: 4.6, width: 1, height: 1)).fill()
             }
             return true
         }
         image.isTemplate = true
         return image
+    }
+
+    /// An outline whose outer edge sits on `rect`, so outlined and filled
+    /// screens share one silhouette.
+    private static func strokeInside(_ rect: NSRect, radius: CGFloat) {
+        let width: CGFloat = 1.25
+        let path = NSBezierPath(
+            roundedRect: rect.insetBy(dx: width / 2, dy: width / 2),
+            xRadius: radius,
+            yRadius: radius
+        )
+        path.lineWidth = width
+        path.stroke()
     }
 }
 
@@ -318,11 +374,40 @@ public final class HostMenuBarPresence: NSObject {
 /// Drawn rather than laid out in subviews because every line of it is text on
 /// a flat surface — see `docs/design-system.md`, which forbids the elevation a
 /// stack of AppKit controls would bring with it, and forbids the semantic
-/// colours those controls would default to.
+/// colours those controls would default to. The one exception is the button
+/// that opens Screen Recording settings, flat and filled like the window's own.
 @MainActor
 final class HostOperatorPanelView: NSView {
-    private static let width: CGFloat = 288
+    private static let menuWidth: CGFloat = 288
     private static let inset = CanvasDesign.Space.md
+
+    /// The width the card is laid out at. The menu hangs it at its own
+    /// width; a window that stretches it wider sets this to match, so the
+    /// text keeps the same inset on both sides.
+    var layoutWidth: CGFloat = HostOperatorPanelView.menuWidth {
+        didSet {
+            if layoutWidth != oldValue {
+                refit()
+            }
+        }
+    }
+    /// `true` when a menu hosts the card: the menu is as wide as its widest
+    /// row and resizes the card to match, and the card lays its text out
+    /// across that width instead of leaving the menu's own background showing
+    /// past a 288-point card. The Host Setup window sets `layoutWidth` itself.
+    var followsMenuWidth = false {
+        didSet {
+            autoresizingMask = followsMenuWidth ? [.width] : []
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if followsMenuWidth, newSize.width != layoutWidth {
+            layoutWidth = newSize.width
+        }
+    }
+
     /// The code box's own internal padding -- top, around the digits, and
     /// bottom, around the countdown -- the same `Space.md` `PairingCodeView`
     /// (the Host Setup window's own code box) uses for the same purpose.
@@ -330,12 +415,19 @@ final class HostOperatorPanelView: NSView {
 
     var presentation: HostOperatorPresentation? {
         didSet {
-            guard presentation != oldValue else {
-                return
+            if presentation != oldValue {
+                refit()
             }
-            invalidateIntrinsicContentSize()
-            frame = NSRect(origin: frame.origin, size: fittingSize)
-            needsDisplay = true
+        }
+    }
+
+    /// The machine and display names the presentation's sentences quote. Each
+    /// stays whole on a line when it fits; see `HostTextFlow`.
+    var machineNames: [String] = [] {
+        didSet {
+            if machineNames != oldValue {
+                refit()
+            }
         }
     }
 
@@ -344,10 +436,87 @@ final class HostOperatorPanelView: NSView {
     /// window's own full width.
     var showsPairingCode = true
 
+    /// `true` puts a button that opens the Screen Recording settings in the
+    /// card while that permission is missing. `HostSetupWindowController`
+    /// sets it `false` and offers the same button below the card.
+    var showsPermissionAction = true {
+        didSet {
+            if showsPermissionAction != oldValue {
+                refit()
+            }
+        }
+    }
+
+    /// Called with the settings pane to open when the card's button is pressed.
+    var onOpenSettings: ((String) -> Void)?
+
+    private let permissionButton = NSButton()
+    private static let permissionButtonHeight: CGFloat = 32
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        permissionButton.isBordered = false
+        permissionButton.wantsLayer = true
+        permissionButton.layer?.cornerRadius = CanvasDesign.Radius.base
+        permissionButton.layer?.setAppearanceColor(CanvasDesign.warn.nsColor, for: "backgroundColor")
+        permissionButton.target = self
+        permissionButton.action = #selector(permissionTapped)
+        permissionButton.isHidden = true
+        addSubview(permissionButton)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    private func refit() {
+        invalidateIntrinsicContentSize()
+        frame = NSRect(origin: frame.origin, size: fittingSize)
+        needsDisplay = true
+        placePermissionButton()
+    }
+
+    override func layout() {
+        super.layout()
+        placePermissionButton()
+    }
+
+    private func placePermissionButton() {
+        guard let action = panelLayout().permissionAction else {
+            permissionButton.isHidden = true
+            return
+        }
+        permissionButton.isHidden = false
+        permissionButton.frame = action.frame
+        permissionButton.attributedTitle = NSAttributedString(
+            string: action.alert.title,
+            attributes: [
+                .font: CanvasDesign.font(.primary, size: 13, weight: .medium),
+                .foregroundColor: CanvasDesign.chromeBg.nsColor
+            ]
+        )
+        permissionButton.identifier = NSUserInterfaceItemIdentifier(action.alert.settingsURL)
+    }
+
+    /// Whether this panel places a button for `alert`.
+    func showsButton(for alert: HostOperatorPermissionAlert) -> Bool {
+        panelLayout().permissionAction?.alert == alert
+    }
+
+    @objc private func permissionTapped() {
+        guard let url = permissionButton.identifier?.rawValue else {
+            return
+        }
+        // A control in a menu's custom view does not close the menu itself.
+        enclosingMenuItem?.menu?.cancelTracking()
+        onOpenSettings?(url)
+    }
+
     override var isFlipped: Bool { true }
 
     override var fittingSize: NSSize {
-        NSSize(width: Self.width, height: panelLayout().height)
+        NSSize(width: layoutWidth, height: panelLayout().height)
     }
 
     override var intrinsicContentSize: NSSize { fittingSize }
@@ -375,6 +544,7 @@ final class HostOperatorPanelView: NSView {
     private struct Layout {
         var texts: [(text: NSAttributedString, frame: NSRect)] = []
         var codeBox: NSRect?
+        var permissionAction: (alert: HostOperatorPermissionAlert, frame: NSRect)?
         var height: CGFloat = 0
     }
 
@@ -386,12 +556,17 @@ final class HostOperatorPanelView: NSView {
         panelLayout().texts.map(\.text)
     }
 
+    /// Where each of those texts is drawn, in this view's own coordinates.
+    func testLayoutFrames() -> [NSRect] {
+        panelLayout().texts.map(\.frame)
+    }
+
     private func panelLayout() -> Layout {
         var layout = Layout()
         guard let presentation else {
             return layout
         }
-        let contentWidth = Self.width - Self.inset * 2
+        let contentWidth = layoutWidth - Self.inset * 2
         var y = Self.inset
 
         func place(_ text: NSAttributedString, gapAbove: CGFloat = 0) {
@@ -404,9 +579,42 @@ final class HostOperatorPanelView: NSView {
             y += ceil(height)
         }
 
+        /// `string` with its break points set for a paragraph in this column.
+        func flowed(_ string: String, size: CGFloat, weight: NSFont.Weight) -> String {
+            HostTextFlow.flow(
+                string,
+                names: machineNames,
+                measure: HostTextFlow.Measure(
+                    attributes: [.font: CanvasDesign.font(.primary, size: size, weight: weight)],
+                    width: contentWidth
+                )
+            )
+        }
+
+        /// The Screen Recording button, once, under whatever text says the
+        /// permission is missing.
+        func placePermissionAction() {
+            guard showsPermissionAction, layout.permissionAction == nil,
+                  let alert = presentation.alerts.first(where: { $0.kind == .screenRecording }) else {
+                return
+            }
+            y += CanvasDesign.Space.md
+            layout.permissionAction = (
+                alert,
+                NSRect(x: Self.inset, y: y, width: contentWidth, height: Self.permissionButtonHeight)
+            )
+            y += Self.permissionButtonHeight
+        }
+
         place(CanvasDesign.eyebrow(presentation.eyebrow, color: presentation.eyebrowColor))
         place(
-            Self.text(presentation.headline, face: .primary, size: 14, weight: .medium, color: CanvasDesign.ink),
+            Self.text(
+                flowed(presentation.headline, size: 14, weight: .medium),
+                face: .primary,
+                size: 14,
+                weight: .medium,
+                color: CanvasDesign.ink
+            ),
             gapAbove: CanvasDesign.Space.xs
         )
         // Left blank exactly when the permission alert below is the one
@@ -415,7 +623,7 @@ final class HostOperatorPanelView: NSView {
         if !presentation.detail.isEmpty {
             place(
                 Self.text(
-                    presentation.detail,
+                    flowed(presentation.detail, size: 12, weight: .regular),
                     face: .primary,
                     size: 12,
                     weight: .regular,
@@ -526,6 +734,9 @@ final class HostOperatorPanelView: NSView {
             }
             y = box.maxY
         }
+        if presentation.screenRecordingReplacesStatusCard {
+            placePermissionAction()
+        }
 
         // Screen Recording's own alert is skipped here exactly when the
         // status card above already says so -- repeating it in a second
@@ -541,9 +752,18 @@ final class HostOperatorPanelView: NSView {
                 gapAbove: CanvasDesign.Space.md
             )
             place(
-                Self.text(alert.detail, face: .primary, size: 12, weight: .regular, color: CanvasDesign.ink2),
+                Self.text(
+                    flowed(alert.detail, size: 12, weight: .regular),
+                    face: .primary,
+                    size: 12,
+                    weight: .regular,
+                    color: CanvasDesign.ink2
+                ),
                 gapAbove: CanvasDesign.Space.xxs
             )
+            if alert.kind == .screenRecording {
+                placePermissionAction()
+            }
         }
 
         layout.height = y + Self.inset
@@ -573,3 +793,25 @@ final class HostOperatorPanelView: NSView {
         )
     }
 }
+
+extension HostOperatorStatus {
+    /// Every machine and display name this status's sentences quote.
+    var namedMachines: [String] {
+        var names: [String] = []
+        switch connection {
+        case let .pairingApproved(deviceName):
+            names.append(deviceName)
+        case let .serving(peerName):
+            names.append(peerName)
+        case let .servingHostScreen(peerName, displayLabel):
+            names.append(contentsOf: [peerName, displayLabel])
+        case .notHosting, .hosting:
+            break
+        }
+        if case let .showing(_, _, requestingDeviceName?) = pairing {
+            names.append(requestingDeviceName)
+        }
+        return names
+    }
+}
+#endif

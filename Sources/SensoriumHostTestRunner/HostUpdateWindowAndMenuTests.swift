@@ -1,6 +1,8 @@
+#if os(macOS)
 import AppKit
 import Foundation
 import SensoriumHost
+import SensoriumUpdate
 
 /// **Install updates automatically** and the update line, under **Open at
 /// login**, and **Check for Updates…** in both menus.
@@ -39,7 +41,7 @@ func runHostUpdateWindowTests() {
         let window = controller(installsUpdatesAutomatically: nil)
         let checkbox = stored("automaticUpdatesCheckbox", in: window, as: NSButton.self)
         let line = stored("updateLineLabel", in: window, as: NSTextField.self)
-        window.setUpdateLine("Sensorium Host 0.4.0, up to date")
+        window.setUpdateLine("Sensorium Host 0.4.0 is up to date.")
         expect(checkbox.isHidden, "a build with no updater shows no update checkbox")
         expect(line.isHidden, "and no update line, whatever it is given")
         print("PASS: a build with no updater shows neither the checkbox nor the line")
@@ -103,15 +105,38 @@ func runHostUpdateWindowTests() {
         let window = controller(installsUpdatesAutomatically: { true })
         let line = stored("updateLineLabel", in: window, as: NSTextField.self)
         expect(line.isHidden, "no line until the updater gives one")
-        window.setUpdateLine("Sensorium Host 0.5.0 will install when no machine is connected")
+        window.setUpdateLine("Sensorium Host 0.5.0 will install when no machine is connected.")
         expect(!line.isHidden, "the line shows once given")
         expect(
-            line.stringValue == "Sensorium Host 0.5.0 will install when no machine is connected",
+            line.stringValue.replacingOccurrences(of: HostTextFlow.noBreakSpace, with: " ")
+                == "Sensorium Host 0.5.0 will install when no machine is connected.",
             "the line shows the updater's words exactly, got \(line.stringValue)"
+        )
+        expect(
+            line.stringValue.hasSuffix("is\(HostTextFlow.noBreakSpace)connected."),
+            "the line never leaves \"connected.\" alone on a last row, got \(line.stringValue.debugDescription)"
         )
         window.setUpdateLine(nil)
         expect(line.isHidden, "nil hides it")
         print("PASS: the update line shows the updater's words under the checkbox")
+    }
+
+    do {
+        // Only a failed update is drawn in the warning colour; every other
+        // line stays quiet, and a later good line takes the quiet colour back.
+        let running = UpdateVersion("0.4.0")!
+        let window = controller(installsUpdatesAutomatically: { true })
+        let line = stored("updateLineLabel", in: window, as: NSTextField.self)
+        window.setUpdateLine(HostUpdateStatusLine.failed(reason: "the new version did not start in time", runningVersion: running))
+        expect(
+            line.textColor == CanvasDesign.warn.nsColor,
+            "a failed update reads in the warning colour -- got \(String(describing: line.textColor))"
+        )
+        window.setUpdateLine(HostUpdateStatusLine.line(for: .current, runningVersion: running, upToDateAnswered: true))
+        expect(line.textColor == CanvasDesign.muted.nsColor, "an up-to-date line goes back to the quiet colour")
+        window.setUpdateLine(HostUpdateStatusLine.line(for: .notUpdatable, runningVersion: running, upToDateAnswered: false))
+        expect(line.textColor == CanvasDesign.muted.nsColor, "asking to be moved to Applications is not a failure")
+        print("PASS: only a failed update line is drawn in the warning colour")
     }
 }
 
@@ -174,7 +199,7 @@ func runHostUpdateMenuItemTests() {
         let titles = appMenu.items.map(\.title)
         expect(
             titles == [
-                "About Sensorium Host", "Check for Updates\u{2026}", "", "Hide Sensorium Host", "Hide Others", "Show All", "",
+                "About Sensorium Host", "Check for Updates\u{2026}", "Appearance", "", "Hide Sensorium Host", "Hide Others", "Show All", "",
                 "Quit Sensorium Host"
             ],
             "the App menu offers Check for Updates… after About, got \(titles)"
@@ -185,3 +210,4 @@ func runHostUpdateMenuItemTests() {
         print("PASS: the App menu offers Check for Updates… after About")
     }
 }
+#endif

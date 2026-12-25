@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import Foundation
 import SensoriumCore
@@ -5,8 +6,8 @@ import SensoriumHost
 
 /// The host's own recovery from a key it cannot read: the words
 /// `HostIdentityFailureCopy` shows, `HostOperatorStatusStore`'s typed
-/// identity problem, and `HostSetupWindowController`'s "Try again" and
-/// "Make a new key" buttons, exercised only through injected closures --
+/// identity problem, and `HostSetupWindowController`'s "Try Again" and
+/// "Make a New Key" buttons, exercised only through injected closures --
 /// the same discipline `HostSetupTailscaleButtonTests` uses for the
 /// Tailscale button beside it.
 @MainActor
@@ -24,7 +25,7 @@ func runHostIdentityFailureTests() async {
 
     func tap(_ button: NSButton) {
         guard let action = button.action, let target = button.target as? NSObject else {
-            fatalError("the Make a new key button has no target/action wired")
+            fatalError("the Make a New Key button has no target/action wired")
         }
         _ = target.perform(action, with: button)
     }
@@ -58,7 +59,7 @@ func runHostIdentityFailureTests() async {
         // The copy itself: worded for the host, not the viewer
         let copy = HostIdentityFailureCopy.cannotReadKey
         expect(
-            copy.headline == "Sensorium Host cannot read its own key",
+            copy.headline == "Sensorium Host could not read its own key.",
             "the headline names Sensorium Host, not the viewer app -- got: \(copy.headline)"
         )
         expect(
@@ -66,11 +67,11 @@ func runHostIdentityFailureTests() async {
             "the detail names no command-line flag and no other app to open -- got: \(copy.detail)"
         )
         expect(
-            copy.replaceButtonTitle == "Make a new key",
-            "the button title matches the spec's own wording exactly -- got: \(copy.replaceButtonTitle)"
+            copy.replaceButtonTitle == "Make a New Key",
+            "the button title is Title Case, like every button -- got: \(copy.replaceButtonTitle)"
         )
         expect(
-            copy.replaceConsequence.contains("replaces the key")
+            copy.replaceConsequence.hasPrefix("Make\u{00A0}a\u{00A0}New\u{00A0}Key replaces the key")
                 && copy.replaceConsequence.contains("no longer recognize this machine")
                 && copy.replaceConsequence.contains("Host screen settings are kept"),
             "the consequence states plainly that the key is replaced, that pairing breaks, and what does "
@@ -84,16 +85,37 @@ func runHostIdentityFailureTests() async {
         // The first thing to try is repeating the read, not throwing the key away
         let copy = HostIdentityFailureCopy.cannotReadKey
         expect(
-            copy.retryButtonTitle == "Try again",
+            copy.retryButtonTitle == "Try Again",
             "the primary button repeats the read that already ran once to reach this screen -- got: \(copy.retryButtonTitle)"
         )
         expect(
-            copy.detail == "The file that holds the key identifying this machine could not be read. Click Try "
-                + "again. If that keeps failing, make a new key.",
-            "the body names what failed and the next click -- got: \(copy.detail)"
+            copy.detail == "The file that holds the key identifying this machine could not be read. Trying again "
+                + "reads it once more. If that keeps failing, Make\u{00A0}a\u{00A0}New\u{00A0}Key replaces the key, "
+                + "and every paired machine must pair again.",
+            "the body names what failed, what Try Again does and what Make a New Key costs, never splitting the "
+                + "button's name across lines -- got: \(copy.detail)"
         )
 
-        print("PASS: HostIdentityFailureCopy offers Try again first and says which file could not be read")
+        print("PASS: HostIdentityFailureCopy offers Try Again first, says which file could not be read and what a new key costs")
+    }
+
+    do {
+        let copy = HostIdentityFailureCopy.cannotReadKey
+        let alert = copy.makeReplacementConfirmation()
+        expect(alert.messageText == "Make a new key?", "key replacement asks for confirmation instead of repeating the failure headline")
+        expect(alert.informativeText == copy.replaceConsequence, "confirmation keeps the replacement consequences")
+        expect(alert.buttons.map(\.title) == ["Make a New Key", "Cancel"], "key replacement stays the default with Cancel beside it")
+        expect(alert.buttons[0].keyEquivalent == "\r", "Return chooses Make a New Key")
+        print("PASS: key replacement asks Make a new key? with the consequences and Make a New Key as default")
+    }
+
+    do {
+        expect(
+            HostIdentityFailureCopy.replacementFailure(reason: "the file could not be written")
+                == "Sensorium Host could not replace this machine\u{2019}s key: the file could not be written.",
+            "key replacement failures name the machine's key without internal identity terminology"
+        )
+        print("PASS: key replacement failures name this machine's key")
     }
 
     do {
@@ -179,7 +201,7 @@ func runHostIdentityFailureTests() async {
     }
 
     do {
-        // Try again sits above the replace button
+        // Try Again sits above the replace button
         let ordinary = controller(status: HostOperatorStatus(connection: .notHosting, permissions: granted))
         expect(
             retryIdentityButton(in: ordinary).isHidden,
@@ -197,7 +219,7 @@ func runHostIdentityFailureTests() async {
         )
         expect(
             !replaceIdentityButton(in: identityBroken).isHidden,
-            "Make a new key stays on screen beside it, as the second thing to try"
+            "Make a New Key stays on screen beside it, as the second thing to try"
         )
         expect(
             replaceIdentityButton(in: identityBroken).isEnabled,
@@ -216,7 +238,7 @@ func runHostIdentityFailureTests() async {
     }
 }
 
-/// "Make a new key" on the host, driven against fakes: both identities are
+/// "Make a New Key" on the host, driven against fakes: both identities are
 /// replaced through the same seam, a store that throws is reported as a
 /// failure rather than mistaken for a fresh key, and a failure partway
 /// leaves both old files in place.
@@ -234,7 +256,7 @@ func runHostIdentityReplacementTests() {
         expect(device.storedCount == 1, "exactly one device key written for one press")
         expect(tls.storedCount == 1, "exactly one TLS identity written for one press")
 
-        print("PASS: the host's Make a new key writes a fresh device key and a fresh TLS identity for one press")
+        print("PASS: the host's Make a New Key writes a fresh device key and a fresh TLS identity for one press")
     }
 
     do {
@@ -307,3 +329,4 @@ private final class FakeHostTLSIdentityReplacer: HostTLSIdentityReplacing, @unch
         storedCount += 1
     }
 }
+#endif

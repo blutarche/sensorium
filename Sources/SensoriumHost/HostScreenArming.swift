@@ -420,17 +420,18 @@ public enum HostScreenArmingPresentation {
     public struct PairedMachineRow: Equatable, Sendable {
         public let devicePublicKey: Data
         public let deviceName: String
-        /// "Key 5DB742A2" when `deviceName` is the name the device actually
-        /// gave -- a small secondary line telling apart two machines someone
-        /// happened to name alike. `nil` when `deviceName` is itself the
-        /// fingerprint fallback (no name recorded), where a second line
-        /// would only repeat the title.
+        /// "Key 5DB742A2" -- a small secondary line telling apart two machines
+        /// someone happened to name alike, or that reported no name at all.
         public let keyFingerprintLine: String?
         public let isSharingRealScreen: Bool
         /// "May share Built-in Display.", the permission, not a live share.
         /// Names the displays this machine could hand this machine right now,
         /// since arming is per machine; `nil` when there are none.
         public let sharedDisplaysLine: String?
+        /// The display names `sharedDisplaysLine` lists, one each, so a view
+        /// that wraps the line can keep each name whole. Empty when there is
+        /// no line.
+        public let sharedDisplayLabels: [String]
         /// Why this row has no `sharedDisplaysLine`: this machine has displays,
         /// but none of them can be shared right now. `nil` whenever
         /// `sharedDisplaysLine` has something to say instead, this row is
@@ -447,6 +448,7 @@ public enum HostScreenArmingPresentation {
             keyFingerprintLine: String? = nil,
             isSharingRealScreen: Bool,
             sharedDisplaysLine: String? = nil,
+            sharedDisplayLabels: [String] = [],
             notOfferedReason: String? = nil,
             asksWhenInUse: Bool = false
         ) {
@@ -455,14 +457,19 @@ public enum HostScreenArmingPresentation {
             self.keyFingerprintLine = keyFingerprintLine
             self.isSharingRealScreen = isSharingRealScreen
             self.sharedDisplaysLine = sharedDisplaysLine
+            self.sharedDisplayLabels = sharedDisplayLabels
             self.notOfferedReason = notOfferedReason
             self.asksWhenInUse = asksWhenInUse
         }
     }
 
+    /// The title of a paired machine that never reported a name and was never
+    /// given one here. Its key line tells it apart from any other such machine.
+    public static let unnamedMachineTitle = "Unnamed machine"
+
     /// The checkbox label under a sharing row's toggle, shared so the Host
     /// Setup window and any test asserting on it read the same words.
-    public static let asksWhenInUseLabel = "Ask me first if this machine is in use"
+    public static let asksWhenInUseLabel = HostControlLabels.askMeFirstIfThisMachineIsInUse
 
     /// One row per approved device, in `ApprovedDeviceStoring`'s own order.
     /// `activeDisplays` is this machine's own displays right now, which is
@@ -476,10 +483,11 @@ public enum HostScreenArmingPresentation {
         activeDisplays: [DisplaySnapshot] = []
     ) -> [PairedMachineRow] {
         approvedDevices.map { device in
-            let resolvedName = device.name ?? ApprovedDeviceDisplayName.fingerprint(of: device.publicKey)
-            let keyFingerprintLine = device.name != nil ? "Key \(ApprovedDeviceDisplayName.hex(of: device.publicKey))" : nil
+            let resolvedName = device.name ?? unnamedMachineTitle
+            let keyFingerprintLine = "Key \(ApprovedDeviceDisplayName.hex(of: device.publicKey))"
             if let armed = arming.devices.first(where: { $0.devicePublicKey == device.publicKey }) {
-                let sharedDisplaysLine = sharedDisplaysLine(activeDisplays: activeDisplays)
+                let sharedDisplayLabels = offeredDisplayLabels(activeDisplays: activeDisplays)
+                let sharedDisplaysLine = sharedDisplaysLine(labels: sharedDisplayLabels)
                 let notOfferedReason = sharedDisplaysLine == nil && !activeDisplays.isEmpty
                     ? noShareableDisplayNotice
                     : nil
@@ -489,6 +497,7 @@ public enum HostScreenArmingPresentation {
                     keyFingerprintLine: keyFingerprintLine,
                     isSharingRealScreen: true,
                     sharedDisplaysLine: sharedDisplaysLine,
+                    sharedDisplayLabels: sharedDisplayLabels,
                     notOfferedReason: notOfferedReason,
                     asksWhenInUse: armed.asksWhenSomeoneIsUsingThisMachine
                 )
@@ -509,12 +518,16 @@ public enum HostScreenArmingPresentation {
     /// never actually shareable, so it is left out here exactly as
     /// `offerHostScreenList` leaves it out. An empty sentence is worse than
     /// no sentence.
-    private static func sharedDisplaysLine(activeDisplays: [DisplaySnapshot]) -> String? {
+    private static func sharedDisplaysLine(labels: [String]) -> String? {
+        labels.isEmpty ? nil : "May share \(oxfordList(labels))."
+    }
+
+    /// The labels of the displays an armed machine could be handed right
+    /// now, told apart where two collide; empty when there are none.
+    private static func offeredDisplayLabels(activeDisplays: [DisplaySnapshot]) -> [String] {
         let matched = HostScreenOfferEligibility.offerable(from: activeDisplays)
-        guard !matched.isEmpty else { return nil }
-        let mainDisplay = activeDisplays.first { $0.main }
-        let labels = disambiguatedLabels(for: matched, mainDisplay: mainDisplay)
-        return "May share \(oxfordList(labels))."
+        guard !matched.isEmpty else { return [] }
+        return disambiguatedLabels(for: matched, mainDisplay: activeDisplays.first { $0.main })
     }
 
     /// A caller with a full list of displays to offer at once -- the wire's
@@ -550,11 +563,19 @@ public enum HostScreenArmingPresentation {
             if display.name != nil {
                 ordinalsSeenByLabel[label, default: 0] += 1
                 let ordinal = ordinalsSeenByLabel[label]!
-                return ordinal == 1 ? label : "\(label) (\(ordinal))"
+                return ordinal == 1 ? label : qualifiedDisplayLabel(label, by: "\(ordinal)")
             }
             let group = zip(displays, baseLabels).filter { $0.1 == label }.map { $0.0 }
-            return "\(label) (\(disambiguator(for: display, in: group, mainDisplay: mainDisplay)))"
+            return qualifiedDisplayLabel(label, by: disambiguator(for: display, in: group, mainDisplay: mainDisplay))
         }
+    }
+
+    /// The one form a display label takes when it must be told apart from
+    /// another: the label, then the qualifier in parentheses, as in
+    /// "External Display (left)". Everything that composes such a label,
+    /// here and in the preview renders, goes through this.
+    public static func qualifiedDisplayLabel(_ label: String, by qualifier: String) -> String {
+        "\(label) (\(qualifier))"
     }
 
     private static func disambiguator(for display: DisplaySnapshot, in group: [DisplaySnapshot], mainDisplay: DisplaySnapshot?) -> String {

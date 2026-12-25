@@ -1,9 +1,19 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(CoreMedia)
 import CoreMedia
+#endif
+#if canImport(CoreVideo)
 import CoreVideo
+#endif
 import Foundation
+#if canImport(Network)
 import Network
+#endif
+#if canImport(ScreenCaptureKit)
 import ScreenCaptureKit
+#endif
 import SensoriumCore
 import SensoriumHost
 
@@ -112,7 +122,8 @@ private func makeAdmissibleFixture() -> (
         keyConfinement: .hostScreen,
         hostScreenArmingProvider: { arming },
         hostScreenCurrentDisplaysProvider: { [display] },
-        hostScreenPresenceActivitySignal: signal
+        hostScreenPresenceActivitySignal: signal,
+        hostScreenLockStateReader: FakeScreenLockState(locked: false)
     )
     let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
         protocolVersion: 1, deviceName: "Probe", publicKey: deviceKey,
@@ -162,7 +173,8 @@ private func makeAdmissibleFixtureWithGate() -> (
         hostScreenArmingProvider: { arming },
         hostScreenCurrentDisplaysProvider: { [display] },
         hostScreenPresenceActivitySignal: signal,
-        hostScreenPresenceGate: gate
+        hostScreenPresenceGate: gate,
+        hostScreenLockStateReader: FakeScreenLockState(locked: false)
     )
     let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
         protocolVersion: 1, deviceName: "Probe", publicKey: deviceKey,
@@ -236,7 +248,8 @@ func runHostScreenSessionControllerAdmissionTests() async {
             keyConfinement: .hostScreen,
             hostScreenArmingProvider: { HostScreenArming() },
             hostScreenCurrentDisplaysProvider: { [display] },
-            hostScreenPresenceActivitySignal: signal
+            hostScreenPresenceActivitySignal: signal,
+            hostScreenLockStateReader: FakeScreenLockState(locked: false)
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
             protocolVersion: 1, deviceName: "Probe", publicKey: identity.publicKey,
@@ -353,7 +366,8 @@ func runHostScreenSessionControllerAdmissionTests() async {
             hostScreenCurrentDisplaysProvider: { [display] },
             hostScreenLiveSessionRegistry: registry,
             hostScreenPresenceActivitySignal: signal,
-            hostScreenPresenceGate: gate
+            hostScreenPresenceGate: gate,
+            hostScreenLockStateReader: FakeScreenLockState(locked: false)
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
             protocolVersion: 1, deviceName: "Probe", publicKey: deviceKey, hostCertificateHash: nil
@@ -490,7 +504,8 @@ func runHostScreenSessionControllerAdmissionTests() async {
             inputInjectorFactory: injectorFactory,
             keyConfinement: .hostScreen,
             hostScreenArmingProvider: { arming },
-            hostScreenCurrentDisplaysProvider: { displaysBox.displays }
+            hostScreenCurrentDisplaysProvider: { displaysBox.displays },
+            hostScreenLockStateReader: FakeScreenLockState(locked: false)
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
             protocolVersion: 1, deviceName: "Probe", publicKey: deviceKey, hostCertificateHash: nil
@@ -612,13 +627,13 @@ func runHostScreenSessionControllerAdmissionTests() async {
             id: 21, pixelWidth: 2560, pixelHeight: 1440, modeWidth: 2560, modeHeight: 1440,
             modePixelWidth: 2560, modePixelHeight: 1440, bounds: CGRect(x: 0, y: 0, width: 2560, height: 1440),
             online: true, builtin: false, main: false, vendorNumber: 0x15, modelNumber: 0x28,
-            name: "LS27A800U"
+            name: "Desk Monitor"
         )
         let secondMonitor = DisplaySnapshot(
             id: 22, pixelWidth: 2560, pixelHeight: 1440, modeWidth: 2560, modeHeight: 1440,
             modePixelWidth: 2560, modePixelHeight: 1440, bounds: CGRect(x: 2560, y: 0, width: 2560, height: 1440),
             online: true, builtin: false, main: false, vendorNumber: 0x16, modelNumber: 0x29,
-            name: "LS27A800U"
+            name: "Desk Monitor"
         )
         let arming = HostScreenArming(devices: [
             HostScreenDeviceArming(
@@ -636,7 +651,8 @@ func runHostScreenSessionControllerAdmissionTests() async {
             keyConfinement: .hostScreen,
             hostScreenArmingProvider: { arming },
             hostScreenCurrentDisplaysProvider: { [firstMonitor, secondMonitor] },
-            hostScreenPresenceActivitySignal: signal
+            hostScreenPresenceActivitySignal: signal,
+            hostScreenLockStateReader: FakeScreenLockState(locked: false)
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
             protocolVersion: 1, deviceName: "Probe", publicKey: deviceKey,
@@ -650,7 +666,7 @@ func runHostScreenSessionControllerAdmissionTests() async {
             return
         }
         expect(
-            displays.map(\.label) == ["LS27A800U", "LS27A800U (2)"],
+            displays.map(\.label) == ["Desk Monitor", "Desk Monitor (2)"],
             "the wire offer's own labels are told apart by offer order, matching the arming row's sentence"
         )
 
@@ -686,6 +702,7 @@ func runHostScreenSessionControllerAdmissionTests() async {
             hostScreenCurrentDisplaysProvider: { [display] },
             hostScreenPresenceActivitySignal: signal,
             hostScreenPresenceGate: gate,
+            hostScreenLockStateReader: FakeScreenLockState(locked: false),
             log: { loggedLines.append($0) }
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
@@ -743,7 +760,8 @@ func runHostScreenSessionControllerAdmissionTests() async {
             hostScreenArmingProvider: { arming },
             hostScreenCurrentDisplaysProvider: { [display] },
             hostScreenPresenceActivitySignal: signal,
-            hostScreenPresenceGate: gate
+            hostScreenPresenceGate: gate,
+            hostScreenLockStateReader: FakeScreenLockState(locked: false)
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
             protocolVersion: 1, deviceName: "Probe", publicKey: deviceKey,
@@ -814,6 +832,7 @@ func runHostScreenSessionControllerAdmissionTests() async {
             hostScreenCurrentDisplaysProvider: {
                 [eligible, offlineDisplay, sensoriumCanvasDisplay, asleepDisplay, mirroredDisplay]
             },
+            hostScreenLockStateReader: FakeScreenLockState(locked: false),
             log: { loggedLines.append($0) }
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
@@ -885,6 +904,7 @@ func runHostScreenSessionControllerAdmissionTests() async {
             keyConfinement: .hostScreen,
             hostScreenArmingProvider: { arming },
             hostScreenCurrentDisplaysProvider: { [asleepNow] },
+            hostScreenLockStateReader: FakeScreenLockState(locked: false),
             log: { loggedLines.append($0) }
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
@@ -929,6 +949,7 @@ func runHostScreenSessionControllerAdmissionTests() async {
             keyConfinement: .hostScreen,
             hostScreenArmingProvider: { arming },
             hostScreenCurrentDisplaysProvider: { [display] },
+            hostScreenLockStateReader: FakeScreenLockState(locked: false),
             log: { loggedLines.append($0) }
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
@@ -974,7 +995,8 @@ func runHostScreenSessionControllerAdmissionTests() async {
             requireAuthentication: true,
             keyConfinement: .hostScreen,
             hostScreenArmingProvider: { arming },
-            hostScreenCurrentDisplaysProvider: { [monitor, canvas] }
+            hostScreenCurrentDisplaysProvider: { [monitor, canvas] },
+            hostScreenLockStateReader: FakeScreenLockState(locked: false)
         )
         let transcript = SensoriumFrameCodec.authenticatedHelloTranscript(
             protocolVersion: 1, deviceName: "Probe", publicKey: deviceKey,
@@ -1049,7 +1071,8 @@ func runHostScreenSessionControllerAdmissionTests() async {
                 ] : [])
             },
             hostScreenCurrentDisplaysProvider: { [hostScreenTestDisplay()] },
-            hostScreenPresenceActivitySignal: FakeHostScreenLocalActivitySignal()
+            hostScreenPresenceActivitySignal: FakeHostScreenLocalActivitySignal(),
+            hostScreenLockStateReader: FakeScreenLockState(locked: false)
         )
         let disarmedTranscript = SensoriumFrameCodec.authenticatedHelloTranscript(
             protocolVersion: 1, deviceName: "Probe", publicKey: disarmedIdentity.publicKey,

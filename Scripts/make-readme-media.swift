@@ -146,6 +146,27 @@ func crop(_ image: CGImage, _ rect: CGRect, _ what: String) -> CGImage {
     return cropped
 }
 
+/// Dies unless each of `rows` is one flat colour. A fixed crop must start and
+/// end in empty space; when a render grows, its content moves onto the crop's
+/// edge and this names it rather than letting the media cut it silently.
+func requireBlankRows(_ image: CGImage, _ rows: [Int], _ what: String) {
+    let width = image.width
+    var pixels = [UInt8](repeating: 0, count: width * image.height * 4)
+    pixels.withUnsafeMutableBytes { buffer in
+        CGContext(
+            data: buffer.baseAddress, width: width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: image.height))
+    }
+    for row in rows {
+        let start = row * width * 4
+        for x in 1..<width where (0..<3).contains(where: { abs(Int(pixels[start + x * 4 + $0]) - Int(pixels[start + $0])) > 3 }) {
+            die("\(what) has content on row \(row) of its crop; move the crop back into empty space")
+        }
+    }
+}
+
 // MARK: - Drawing
 
 /// A bitmap that is addressed from its top-left corner, as the layout is
@@ -327,7 +348,7 @@ let windowScale: CGFloat = 1.5
 let labelBaseline: CGFloat = 1080
 
 let captions = [
-    "In Sensorium Host, click Show pairing code.",
+    "In Sensorium Host, click Show Pairing Code.",
     "Sensorium Host shows a six-digit code.",
     "In Sensorium, click Add a Machine and pick the host.",
     "Type the code from the host: 418 297",
@@ -399,14 +420,16 @@ let badgeExpanded = render("host-screen-badge-1-expanded")
 /// Each crop ends in the empty space between two controls.
 func windowCrop(_ name: String, height: Int) -> CGImage {
     let source = render(name)
-    return crop(source, CGRect(x: 0, y: 0, width: source.width, height: height), name)
+    let cropped = crop(source, CGRect(x: 0, y: 0, width: source.width, height: height), name)
+    requireBlankRows(cropped, [height - 1], name)
+    return cropped
 }
 
 let hostReady = windowCrop("host-window-3-ready-no-machines-paired", height: 322)
 let hostCode = windowCrop("host-window-4-pairing-code-shown", height: 484)
 let viewerPicker = windowCrop("viewer-add-1-picker", height: 484)
-let viewerCode = render("viewer-add-2-code")
-let viewerTyped = (1...6).map { render("viewer-add-2b-code-typed-\($0)") }
+let viewerCode = windowCrop("viewer-add-2-code", height: 548)
+let viewerTyped = (1...6).map { windowCrop("viewer-add-2b-code-typed-\($0)", height: 548) }
 
 /// Where a window of this render size rests: at 1.5x, centred in the stage.
 func restRect(_ image: CGImage) -> CGRect {
@@ -1042,9 +1065,9 @@ let pickerRect = restRect(viewerPicker)
 let codeRect = restRect(viewerCode)
 
 let showCodeTip = scenePoint(hostReadyRect, CGPoint(x: 400, y: 276))
-let addMachineTip = scenePoint(machinesRect, CGPoint(x: 190, y: 230))
+let addMachineTip = scenePoint(machinesRect, CGPoint(x: 190, y: 256))
 let workstationTip = scenePoint(pickerRect, CGPoint(x: 330, y: 290))
-let pairTip = scenePoint(codeRect, CGPoint(x: 160, y: 460))
+let pairTip = scenePoint(codeRect, CGPoint(x: 290, y: 494))
 
 func approach(_ tip: CGPoint) -> CGPoint { CGPoint(x: tip.x + 180, y: tip.y + 120) }
 
@@ -1323,6 +1346,12 @@ func writeStill(to url: URL) {
 // MARK: - at-the-host.png
 
 func writeAtTheHost(to url: URL) {
+    let lastSessionCrop = crop(
+        render("host-window-12-last-session-clean-stop"),
+        CGRect(x: 32, y: 954, width: 656, height: 206),
+        "the host window"
+    )
+    requireBlankRows(lastSessionCrop, [0, lastSessionCrop.height - 1], "the last-session record")
     let width = 2048
     let margin: CGFloat = 48
     let gap: CGFloat = 24
@@ -1333,11 +1362,7 @@ func writeAtTheHost(to url: URL) {
             "After it ends",
             // The last-session record: its heading and its card, without the
             // paired-machine list above.
-            Placement(crop(
-                render("host-window-12-last-session-clean-stop"),
-                CGRect(x: 32, y: 1260, width: 656, height: 210),
-                "the host window"
-            )),
+            Placement(lastSessionCrop),
             true
         )
     ]

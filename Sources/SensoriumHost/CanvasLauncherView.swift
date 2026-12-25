@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+import SensoriumCore
 import Foundation
 
 /// One launch's result, as the off-main placement poll reports it: which
@@ -124,18 +126,17 @@ public enum CanvasLauncherPresentation {
     /// lands after a separator and clips the last item.
     public static let keyboardHint = """
         Type to filter · Arrows to choose
-        Return to launch · Esc to close
+        Return to launch · Esc to leave
         """
 
     /// `showing` is how many rows the list is actually offering. A count of the
     /// whole catalog printed under a list showing one row reads as a
     /// contradiction, so a filtered list is counted by what it shows.
     ///
-    /// An empty catalog leaves this blank: `emptyState(catalogCount: 0)`'s
-    /// subtext already says the host has nothing installed, and a status line
-    /// under it saying the same thing again reads as a stutter.
+    /// A list showing nothing has no count: the empty state's heading already
+    /// says what is empty, and a zero beneath it would say it again.
     public static func catalogStatus(count: Int, showing: Int? = nil) -> CanvasLauncherStatus {
-        guard count > 0 else {
+        if count == 0 || showing == 0 {
             return CanvasLauncherStatus(text: "", severity: .neutral)
         }
         if let showing, showing != count {
@@ -180,8 +181,7 @@ public enum CanvasLauncherPresentation {
             )
         case .accessibilityDenied:
             return CanvasLauncherStatus(
-                text: "\(application) opened elsewhere."
-                    + " Grant Sensorium Accessibility access on the host machine.",
+                text: "\(application) opened elsewhere on \(hostName). Sensorium Host needs Accessibility access there to bring its window here.",
                 severity: .bad
             )
         }
@@ -198,12 +198,12 @@ public enum CanvasLauncherPresentation {
     ) -> CanvasLauncherEmptyState {
         guard catalogCount > 0 else {
             return CanvasLauncherEmptyState(
-                heading: "Nothing to Launch",
+                heading: "No applications to launch.",
                 subtext: "Install an application on \(hostName) and reconnect."
             )
         }
         return CanvasLauncherEmptyState(
-            heading: "No Matching Applications",
+            heading: "No matching applications.",
             subtext: "Clear the filter, or type fewer letters."
         )
     }
@@ -232,10 +232,10 @@ public enum CanvasLauncherPresentation {
     /// query still might.
     public static func footerHint(catalogCount: Int, visibleCount: Int) -> String {
         guard catalogCount > 0 else {
-            return "Esc to close"
+            return "Esc to leave"
         }
         guard visibleCount > 0 else {
-            return "Type to filter \u{00B7} Esc to close"
+            return "Type to filter \u{00B7} Esc to leave"
         }
         return keyboardHint
     }
@@ -425,7 +425,7 @@ final class CanvasLauncherView: NSView, NSTableViewDataSource, NSTableViewDelega
         let hasStatus = !statusLabel.stringValue.isEmpty
         let statusHeight = hasStatus ? measuredHeight(statusLabel, width: innerWidth) : 0
         let statusGapAbove = hasStatus ? CanvasDesign.Space.sm : 0
-        let statusGapBelow = hasStatus ? CanvasDesign.Space.xs : 0
+        let statusGapBelow = hasStatus ? CanvasDesign.Space.sm : 0
         let hintHeight = measuredHeight(hintLabel, width: innerWidth)
         // Everything above the list, and everything below it, both fixed.
         let head = pad + 18 + CanvasDesign.Space.sm + 32 + CanvasDesign.Space.md + 14 + CanvasDesign.Space.xs
@@ -549,7 +549,7 @@ final class CanvasLauncherView: NSView, NSTableViewDataSource, NSTableViewDelega
             return
         }
         listIsActive = active
-        queryWell.layer?.borderColor = (active ? CanvasDesign.accentBorder : CanvasDesign.line2).cgColor
+        queryWell.layer?.setAppearanceColor((active ? CanvasDesign.accentBorder : CanvasDesign.line2).nsColor, for: "borderColor")
         tableView.enumerateAvailableRowViews { rowView, _ in
             (rowView as? LauncherRowView)?.isActive = active
         }
@@ -565,7 +565,7 @@ final class CanvasLauncherView: NSView, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func show(_ status: CanvasLauncherStatus) {
-        statusLabel.stringValue = status.text
+        statusLabel.stringValue = HostTextFlow.flow(status.text, names: [hostName])
         statusLabel.textColor = status.severity.color.nsColor
         // A longer sentence is a taller label, and the hint below it moves.
         layoutColumn()
@@ -807,14 +807,14 @@ private final class LauncherEmptyStateView: NSView {
 
     func apply(_ state: CanvasLauncherEmptyState) {
         heading.stringValue = state.heading
-        subtext.stringValue = state.subtext
+        subtext.stringValue = HostTextFlow.flow(state.subtext)
         position()
     }
 
     init() {
         super.init(frame: .zero)
         heading.font = CanvasDesign.font(.primary, size: 14, weight: .medium)
-        heading.textColor = CanvasDesign.ink2.nsColor
+        heading.textColor = CanvasDesign.ink.nsColor
         heading.alignment = .center
         addSubview(heading)
 
@@ -864,3 +864,4 @@ private final class LauncherEmptyStateView: NSView {
         )
     }
 }
+#endif

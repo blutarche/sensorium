@@ -1551,7 +1551,7 @@ func testDualCanvasReconnectAndUITests() async {
             "the viewer starts in the connecting state, before a single frame exists"
         )
         expect(
-            viewerState.status.headline == "Connecting to Studio…",
+            unbound(viewerState.status.headline) == "Connecting to Studio…",
             "the connecting state names the host it is dialling, got: \(viewerState.status.headline)"
         )
         expect(
@@ -1584,19 +1584,19 @@ func testDualCanvasReconnectAndUITests() async {
             "a dropped session dims the frozen frame and says so — this is the defect that made a dead session pixel-identical to a live one"
         )
         expect(
-            dropped.headline == "Connection to Studio lost.",
+            unbound(dropped.headline) == "Connection to Studio lost.",
             "the drop names the machine it lost the connection to, got: \(dropped.headline)"
         )
         expect(
-            !dropped.detail.contains("transport") && !dropped.detail.contains("NWError"),
+            !unbound(dropped.detail).contains("transport") && !dropped.detail.contains("NWError"),
             "no transport jargon reaches the person reading it, got: \(dropped.detail)"
         )
         expect(
-            dropped.detail.contains("frozen") && !dropped.detail.contains("trying"),
-            "the drop says what the user is looking at and lets the buttons offer the retry, rather than announcing one beside a Try again button, got: \(dropped.detail)"
+            unbound(dropped.detail).contains("frozen") && !dropped.detail.contains("Sensorium is trying"),
+            "the drop says what the user is looking at and what Try Again does, and announces no retry that is not happening, got: \(dropped.detail)"
         )
         expect(
-            dropped.detail.contains("The picture behind this is frozen from before the drop."),
+            unbound(dropped.detail).contains("The picture is frozen where the connection dropped."),
             "the drop describes the frozen frame as behind the panel that is covering it, not \"below\" -- "
                 + "got: \(dropped.detail)"
         )
@@ -1608,7 +1608,7 @@ func testDualCanvasReconnectAndUITests() async {
         )
         expect(firstRedial.tone == .warn, "a reconnect in progress is a warning, not a failure")
         expect(
-            firstRedial.headline == "Reconnecting to Studio…",
+            unbound(firstRedial.headline) == "Reconnecting to Studio…",
             "the reconnect names the machine it is redialling, got: \(firstRedial.headline)"
         )
         expect(
@@ -1616,18 +1616,18 @@ func testDualCanvasReconnectAndUITests() async {
             "the frozen frame stays dimmed while reconnecting"
         )
         expect(
-            firstRedial.detail == "The picture is paused from before the connection dropped.",
+            unbound(firstRedial.detail) == "The picture is frozen where the connection dropped.",
             "the first reconnect attempt describes the paused frame without an attempt count, since nothing "
                 + "has failed yet to count -- got: \(firstRedial.detail)"
         )
 
         let secondRedial = viewerState.handle(.connectStarted)
         expect(
-            !secondRedial.detail.contains("Attempt"),
+            !unbound(secondRedial.detail).contains("Attempt"),
             "a repeated attempt carries no visible count -- got: \(secondRedial.detail)"
         )
         expect(
-            secondRedial.detail == "If it does not come back, check that it is awake and on the same network.",
+            unbound(secondRedial.detail) == "If it does not come back, check that it is awake and on the same network.",
             "a reconnect that keeps failing names the remedy without repeating the host the headline "
                 + "names, got: \(secondRedial.detail)"
         )
@@ -1635,7 +1635,7 @@ func testDualCanvasReconnectAndUITests() async {
         let recovered = viewerState.handle(.canvasReady)
         expect(recovered.phase == .live, "a reconnected canvas returns to live")
         expect(
-            viewerState.handle(.connectStarted).detail == "The picture is paused from before the connection dropped.",
+            unbound(viewerState.handle(.connectStarted).detail) == "The picture is frozen where the connection dropped.",
             "a session that comes back and drops again reads exactly like a fresh drop's first attempt, so "
                 + "no leftover count from before it recovered is showing"
         )
@@ -1646,10 +1646,11 @@ func testDualCanvasReconnectAndUITests() async {
         let gaveUp = abandoned.handle(.gaveUp)
         expect(gaveUp.phase == .lost, "giving up leaves the viewer in the lost state")
         expect(
-            gaveUp.detail == "Sensorium has stopped retrying. Check that it is awake, and that both machines "
-                + "are on the same network or have Tailscale connected, then choose Try Again.",
-            "giving up names what the user can actually do about it, without repeating the host the "
-                + "headline names, got: \(gaveUp.detail)"
+            unbound(gaveUp.detail) == "Sensorium has stopped retrying. Check that Studio is awake, and that both "
+                + "machines are on the same network or have Tailscale connected, then choose Try Again. "
+                + "Trying again reconnects.",
+            "giving up names the machine to check and what the user can actually do about it, got: "
+                + "\(gaveUp.detail)"
         )
 
         // Defect 3: every reconnect stole focus, because `show()` activated
@@ -1664,33 +1665,35 @@ func testDualCanvasReconnectAndUITests() async {
         // A host-screen connect that never became a session is not a session
         // that ended -- nothing began, so the overlay must not claim it did.
         var neverStarted = ViewerSessionStateMachine(hostName: "Studio")
-        let refused = neverStarted.handle(.hostScreenConnectEnded(reasonLine: "Some reason."))
+        let refused = neverStarted.handle(.hostScreenConnectEnded(reasonLine: "Some reason.", offersVirtualDisplay: true))
         expect(
             refused.eyebrow == "NOT STARTED",
             "a refusal before any frame ever arrived is not a session that ended, got: \(refused.eyebrow)"
         )
         expect(
-            refused.headline == "Could not show a host screen from Studio.",
+            unbound(refused.headline) == "Could not show a host screen from Studio.",
             "the headline never orphans the host's name on its own line, got: \(refused.headline)"
         )
         expect(
-            refused.buttons.map(\.title) == ["Connect with a Virtual Display", "Your Machines"],
-            "the list sits beside the virtual-display offer so a refusal is never a dead end, got: "
-                + "\(refused.buttons.map(\.title))"
+            refused.buttons.map(\.title) == [
+                "Quit Sensorium", "Connect to a Private Desktop", "Your Machines", "Try Again"
+            ],
+            "the list and Quit sit beside the private desktop offer, and Try Again is the way back, so a "
+                + "refusal is never a dead end, got: \(refused.buttons.map(\.title))"
         )
         expect(
-            refused.buttons.map(\.action) == [.connectAsVirtualDisplay, .yourMachines],
-            "the way to another machine is the filled default, rightmost, got: \(refused.buttons.map(\.action))"
+            refused.buttons.map(\.action) == [.quit, .connectAsVirtualDisplay, .yourMachines, .tryAgain],
+            "the way back is the filled default, rightmost, got: \(refused.buttons.map(\.action))"
         )
         expect(
-            refused.buttons.map(\.isPrimary) == [false, true],
-            "Your Machines is the one primary action here -- the private desktop is opt-in, so a stray "
+            refused.buttons.map(\.isPrimary) == [false, false, false, true],
+            "Try Again is the one primary action here -- the private desktop is opt-in, so a stray "
                 + "Return must never start one, got: \(refused.buttons.map(\.isPrimary))"
         )
         expect(
             ViewerFocusPolicy.chosenIndex(among: refused.buttons.map { (action: $0.action, isPrimary: $0.isPrimary) })
-                .map { refused.buttons[$0].action } == .yourMachines,
-            "a stray Return on the host-screen ended panel goes to Your Machines, never to starting a "
+                .map { refused.buttons[$0].action } == .tryAgain,
+            "a stray Return on the host-screen ended panel goes to Try Again, never to starting a "
                 + "private desktop the person never asked for"
         )
 
@@ -1705,7 +1708,7 @@ func testDualCanvasReconnectAndUITests() async {
             "a refusal after the session was live is a session that ended, got: \(endedAfterLive.eyebrow)"
         )
         expect(
-            endedAfterLive.headline == "The host-screen session with Studio ended.",
+            unbound(endedAfterLive.headline) == "The host-screen session with Studio ended.",
             "the headline says the session ended, since it did, got: \(endedAfterLive.headline)"
         )
 
@@ -1728,12 +1731,12 @@ func testDualCanvasReconnectAndUITests() async {
 
         let reconnect = actionable.handle(.connectStarted)
         expect(
-            reconnect.buttons.map(\.action) == [.quit, .stopTrying],
+            reconnect.buttons.map(\.action) == [.quit, .stopTrying, .yourMachines],
             "reconnecting puts Quit Sensorium leftmost like every other panel, then the one thing that "
-                + "ends an indefinite wait, got: \(reconnect.buttons.map(\.title))"
+                + "ends an indefinite wait, then the list, got: \(reconnect.buttons.map(\.title))"
         )
         expect(
-            reconnect.buttons.map(\.title) == ["Quit Sensorium", "Stop Trying"],
+            reconnect.buttons.map(\.title) == ["Quit Sensorium", "Cancel", "Your Machines"],
             "the reconnect buttons carry the same titles the other panels use, got: \(reconnect.buttons.map(\.title))"
         )
         expect(
@@ -1741,20 +1744,20 @@ func testDualCanvasReconnectAndUITests() async {
             "stopping is never the primary action — the accent belongs to the action that restores the session"
         )
         expect(
-            reconnect.headline == "Reconnecting to studio-mini\u{2026}",
+            unbound(reconnect.headline) == "Reconnecting to studio-mini\u{2026}",
             "the reconnect headline names the machine it is redialling, got: \(reconnect.headline)"
         )
         expect(
-            reconnect.detail == "The picture is paused from before the connection dropped.",
+            unbound(reconnect.detail) == "The picture is frozen where the connection dropped.",
             "the first redial says what is on screen, with no attempt count -- the pulsing indicator already "
                 + "says a redial is under way, got: \(reconnect.detail)"
         )
         expect(
-            reconnect.headline.contains("studio-mini") && !reconnect.headline.contains("studio\u{2011}mini"),
-            "the stored host name is the caller's string verbatim, not rewritten with non-breaking hyphens, got: \(reconnect.headline)"
+            reconnect.headline.contains("studio\u{2011}mini") && !reconnect.headline.contains("studio-mini"),
+            "the machine's name is held with non-breaking hyphens, so a headline never breaks inside it, got: \(reconnect.headline)"
         )
         expect(
-            !reconnect.detail.contains("studio-mini"),
+            !unbound(reconnect.detail).contains("studio-mini"),
             "the detail never repeats the host the headline just named, got: \(reconnect.detail)"
         )
 
@@ -1783,7 +1786,7 @@ func testDualCanvasReconnectAndUITests() async {
             "asking to try again puts the viewer back in the reconnecting state, got: \(resumed.phase)"
         )
         expect(
-            resumed.detail == "The picture is paused from before the connection dropped.",
+            unbound(resumed.detail) == "The picture is frozen where the connection dropped.",
             "a retry the user asked for starts its count over, reading like a fresh drop's first attempt, "
                 + "got: \(resumed.detail)"
         )
@@ -1796,11 +1799,11 @@ func testDualCanvasReconnectAndUITests() async {
         unreached.handle(.sessionEnded)
         let unreachable = unreached.handle(.gaveUp)
         expect(
-            !unreachable.detail.lowercased().contains("open sensorium"),
+            !unbound(unreachable.detail).lowercased().contains("open sensorium"),
             "a running app never tells the user to open it, got: \(unreachable.detail)"
         )
         expect(
-            unreachable.detail.contains("Try Again"),
+            unbound(unreachable.detail).contains("Try Again"),
             "it names the button that is on screen instead, got: \(unreachable.detail)"
         )
         expect(
@@ -1809,7 +1812,7 @@ func testDualCanvasReconnectAndUITests() async {
                 + "\(unreachable.buttons.map(\.title))"
         )
         expect(
-            unreachable.detail.contains("awake") && unreachable.detail.contains("Tailscale"),
+            unbound(unreachable.detail).contains("awake") && unreachable.detail.contains("Tailscale"),
             "and still says what to go check, got: \(unreachable.detail)"
         )
 
@@ -2137,8 +2140,8 @@ func testDualCanvasReconnectAndUITests() async {
             "a spent, expired or retired code cannot be retyped: the other machine has to show a new one first"
         )
         expect(
-            failureCopy(.refused(reason: "invalid-code")).detail == "Check the six digits on Studio and try again.",
-            "a wrong code is one sentence naming only the action -- "
+            failureCopy(.refused(reason: "invalid-code")).detail == "Check the six digits on Studio, then choose Pair.",
+            "a wrong code ends on the button that sends the retry -- "
                 + "got \(failureCopy(.refused(reason: "invalid-code")).detail)"
         )
         expect(
@@ -2283,7 +2286,7 @@ func testDualCanvasReconnectAndUITests() async {
         // key that cannot be read died to stdout with nothing on screen —
         // the same silent death the pairing window replaced, one step
         // earlier.
-        let identityCopy = ViewerStartupFailureCopy.copy(for: .unreadable(reason: "the stored key is malformed"))
+        let identityCopy = ViewerStartupFailureCopy.copy(for: .unreadable(reason: "this machine\u{2019}s saved key can\u{2019}t be read"))
         // Design SS: no user ever runs a command, so a dead end naming a
         // CLI flag or another app is not a screen this app ships — the
         // screen offers the fix itself, and names its consequence before
@@ -2297,15 +2300,15 @@ func testDualCanvasReconnectAndUITests() async {
             "it offers the replace action, since a fresh identity recovers from an unreadable one"
         )
         expect(
-            identityCopy.replaceConsequence.contains(identityCopy.replaceButtonTitle),
+            unbound(identityCopy.replaceConsequence).contains(identityCopy.replaceButtonTitle),
             "the consequence names the very button the person is about to tap, not a generic warning"
         )
         expect(
-            identityCopy.replaceConsequence.localizedCaseInsensitiveContains("pairing code"),
+            unbound(identityCopy.replaceConsequence).localizedCaseInsensitiveContains("pairing code"),
             "the consequence says plainly, before the tap, that the other machine will ask for a pairing code again"
         )
         expect(
-            identityCopy.detail.localizedCaseInsensitiveContains("the stored key is malformed"),
+            identityCopy.detail.localizedCaseInsensitiveContains("saved key can\u{2019}t be read"),
             "the loader's own reason is carried through rather than replaced with a guess"
         )
         expect(
@@ -2381,12 +2384,12 @@ func testDualCanvasReconnectAndUITests() async {
                 "the panel shows the scale the host says it is actually encoding at"
             )
             expect(
-                hudRow(backedOffSections, "STATE")?.note == "Connected to Studio.",
+                hudRow(backedOffSections, "STATE")?.note.map(unbound) == "Connected to Studio.",
                 "every sub-line sentence on the panel ends with a period, including the session state's own"
                     + " headline, got: \(hudRow(backedOffSections, "STATE")?.note ?? "nil")"
             )
             expect(
-                hudRow(backedOffSections, "REQUESTED")?.note
+                hudRow(backedOffSections, "REQUESTED")?.note.map(unbound)
                     == "Held to 1.50x. Automatic asked for 2.00x, which Studio measured as unsustainable.",
                 "the single most useful line on the panel: the host is holding this viewer below what it asked "
                     + "for, and says so in the same one-sentence shape the fixed-choice clamp uses, got: "
@@ -2422,7 +2425,7 @@ func testDualCanvasReconnectAndUITests() async {
                 session: liveStatus
             )
             expect(
-                hudRow(clampedByHostSections, "REQUESTED")?.note
+                hudRow(clampedByHostSections, "REQUESTED")?.note.map(unbound)
                     == "Held to 1.75x. You asked for 2.00x, which Studio measured as unsustainable.",
                 "the host's own clamp reads as one plain sentence, not two clauses joined by a double hyphen,"
                     + " and names the machine by its own name"
@@ -2470,26 +2473,29 @@ func testDualCanvasReconnectAndUITests() async {
                 "the client's own decode and the host's encode both appear, each with its own number"
             )
             expect(
-                backedOffSections.contains { $0.title == "THIS MACHINE" } && backedOffSections.contains { $0.title == "STUDIO" },
+                backedOffSections.contains { $0.title == "LATENCY \u{00B7} THIS MACHINE" }
+                    && backedOffSections.contains { $0.title == "LATENCY \u{00B7} STUDIO" },
                 "each latency figure is labelled with the machine that measured it, the host by its own upper-cased name"
             )
-            // The two latency blocks are parallel data with short values, and
-            // the question a person opens this panel to answer is which
-            // machine is slow. Side by side answers it at a glance and costs
-            // half the height; the model says they pair, the view only draws
-            // it.
+            // The two latency groups are full-width sections like every other
+            // group, so their values start where every other row's do. Side by
+            // side they could not: a column is too narrow for the shared label
+            // width.
             let backedOffBlocks = SessionHUDPanel.blocks(telemetry: backedOff, session: liveStatus)
-            let pairedTitles: [[String]] = backedOffBlocks.compactMap { block in
-                guard case let .columns(title, left, right) = block else { return nil }
-                return [title, left.title, right.title]
-            }
             expect(
-                pairedTitles == [["LATENCY", "THIS MACHINE", "STUDIO"]],
-                "the only paired block is the two latency columns, this machine's on the left, the host named by its"
-                    + " own upper-cased name rather than the generic word \"HOST\""
+                !backedOffBlocks.contains { if case .columns = $0 { true } else { false } },
+                "no block puts two sections side by side, so every value sits on the one grid"
             )
             expect(
-                hudRow(backedOffSections, "FPS")?.note == "Encoded on Studio.",
+                backedOffBlocks.compactMap { block -> String? in
+                    guard case let .section(section) = block, section.title.hasPrefix("LATENCY") else { return nil }
+                    return section.title
+                } == ["LATENCY \u{00B7} THIS MACHINE", "LATENCY \u{00B7} STUDIO"],
+                "this machine's latency comes first, then the host's, named by its own upper-cased name rather than"
+                    + " the generic word \"HOST\""
+            )
+            expect(
+                hudRow(backedOffSections, "FPS")?.note.map(unbound) == "Encoded on Studio.",
                 "every viewer surface names the machine; the HUD does too, once it has been told the name, got: "
                     + "\(hudRow(backedOffSections, "FPS")?.note ?? "nil")"
             )
@@ -2533,7 +2539,7 @@ func testDualCanvasReconnectAndUITests() async {
                 "every empty diagnostics value reads as one \"not \u{2026}\" pattern -- APPLIED, CEILING, and PRESENT "
                     + "alike -- got: \(hudRow(oldHostSections, "CEILING")?.value ?? "nil")"
             )
-            let oldHostPairedTitles: [[String]] = SessionHUDPanel.blocks(
+            let oldHostLatencyTitles: [String] = SessionHUDPanel.blocks(
                 telemetry: SessionHUDSnapshot(
                     surfaceID: 0,
                     availability: .fresh(oldHostSample),
@@ -2544,14 +2550,14 @@ func testDualCanvasReconnectAndUITests() async {
                     decoder: nil
                 ),
                 session: liveStatus
-            ).compactMap { block in
-                guard case let .columns(title, left, right) = block else { return nil }
-                return [title, left.title, right.title]
+            ).compactMap { block -> String? in
+                guard case let .section(section) = block, section.title.hasPrefix("LATENCY") else { return nil }
+                return section.title
             }
             expect(
-                oldHostPairedTitles == [["LATENCY", "THIS MACHINE", "HOST"]],
-                "the generic word \"HOST\" survives as the column header's own fallback when no name is known,"
-                    + " got: \(oldHostPairedTitles)"
+                oldHostLatencyTitles == ["LATENCY \u{00B7} THIS MACHINE", "LATENCY \u{00B7} HOST"],
+                "the generic word \"HOST\" survives as the heading's own fallback when no name is known,"
+                    + " got: \(oldHostLatencyTitles)"
             )
             expect(
                 hudRow(oldHostSections, "SIZE")?.value == "unavailable"
@@ -2677,7 +2683,7 @@ func testDualCanvasReconnectAndUITests() async {
                     "a reading that arrived a moment ago is still the last one there will be while the session is down"
                 )
                 expect(
-                    hudRow(downSections, "READINGS")?.note
+                    hudRow(downSections, "READINGS")?.note.map(unbound)
                         == "The session is down, so nothing more is arriving. Every reading below is the last one measured.",
                     "the session-down caption covers every reading, not only the host's, since this machine's own "
                         + "rows go stale too, got: \(hudRow(downSections, "READINGS")?.note ?? "nil")"
@@ -2840,7 +2846,7 @@ func testDualCanvasReconnectAndUITests() async {
                 hostLabel: unavailableLabel
             )
             expect(
-                unavailableLine == "Stopped: \(unavailableLabel) could not open a session canvas. Its Sensorium "
+                unavailableLine == "Stopped: \(unavailableLabel) could not open a private desktop. Its Sensorium "
                     + "Host app needs to be quit and opened again at the machine itself before this machine can "
                     + "connect.",
                 "a canvas the host could not open at all says so and names the one thing that fixes it, got: \(unavailableLine)"

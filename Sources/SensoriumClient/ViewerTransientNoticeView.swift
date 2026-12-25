@@ -1,5 +1,6 @@
 #if canImport(AppKit)
 import AppKit
+import SensoriumCore
 
 /// A brief, dismissible banner over the canvas for something that failed
 /// without ending the session: a refused request, such as a "Displays"
@@ -21,10 +22,10 @@ public final class ViewerTransientNoticeView: NSView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.backgroundColor = ViewerDesign.chromeBg2.cgColor
+        layer?.setAppearanceColor(ViewerDesign.chromeBg2.nsColor, for: "backgroundColor")
         layer?.cornerRadius = ViewerDesign.Radius.base
         layer?.borderWidth = 1
-        layer?.borderColor = ViewerDesign.warn.cgColor
+        layer?.setAppearanceColor(ViewerDesign.warn.nsColor, for: "borderColor")
 
         label.font = ViewerDesign.font(mono: false, size: 12)
         label.textColor = ViewerDesign.ink.nsColor
@@ -33,7 +34,7 @@ public final class ViewerTransientNoticeView: NSView {
         // so a sentence that wraps to a fourth line costs nothing -- a cap
         // here would cut off the remedy, which is the sentence's last line.
         label.maximumNumberOfLines = 0
-        label.preferredMaxLayoutWidth = 360
+        label.preferredMaxLayoutWidth = ViewerChromeMetrics.Notice.maxTextWidth
         label.translatesAutoresizingMaskIntoConstraints = false
 
         dismissButton.isBordered = false
@@ -58,6 +59,9 @@ public final class ViewerTransientNoticeView: NSView {
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             label.topAnchor.constraint(equalTo: topAnchor, constant: inset),
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset),
+            // Every notice is the same width, short or long, so the dismiss
+            // control sits where the eye already is the next time one shows.
+            label.widthAnchor.constraint(equalToConstant: ViewerChromeMetrics.Notice.maxTextWidth),
             dismissButton.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: ViewerDesign.Space.xs),
             dismissButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
             dismissButton.centerYAnchor.constraint(equalTo: label.centerYAnchor),

@@ -34,5 +34,5 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Host setup window](./host-setup-window.md) covers the host's window: readiness, permissions, Tailscale, settings, paired machines, last session, updates, and the menu-bar panel.
 - [Host screen session](./host-screen-session.md) covers seeing and controlling a host's own screen, the on-host indicator, ask-first, display mode restore, typing at the lock screen, the sharp screen, and relocking.
 - [Session chrome](./session-chrome.md) covers what the viewer draws over a live session: status overlays, the host pressing Stop, HUD, shortcut strip, refusal banners.
-- [Private desktop](./private-desktop.md) covers the host's Offer a private desktop setting, asking for a virtual display, the launcher and workspace, and the refusal when it is off.
+- [Private desktop](./private-desktop.md) covers the host's Offer a private desktop setting, asking for a private desktop, the launcher and workspace, and the refusal when it is off.
 - [Viewer updates](./viewer-updates.md) covers the viewer's update line in Your Machines, Restart Now, and the update menu items.

@@ -14,8 +14,8 @@ public enum ViewerSessionPhase: Equatable, Sendable {
     case lost
     /// A host-screen connect that never became a session, refused or
     /// failed -- distinct from `.lost`, since nothing auto-redials here:
-    /// a host that refused this machine's screen refuses it again. The only
-    /// way out is the one button this phase's own status carries.
+    /// a host that refused this machine's screen refuses it again. Only the
+    /// person's own press on one of this phase's buttons starts anything.
     case ended
 }
 
@@ -40,6 +40,22 @@ public struct ViewerSessionStatus: Equatable, Sendable {
     /// while there is nothing to decide.
     public let buttons: [ViewerSessionButton]
 
+    init(
+        phase: ViewerSessionPhase,
+        tone: ViewerStatusTone,
+        eyebrow: String,
+        headline: String,
+        detail: String,
+        buttons: [ViewerSessionButton]
+    ) {
+        self.phase = phase
+        self.tone = tone
+        self.eyebrow = eyebrow
+        self.headline = ViewerCopyWrapping.keepingTailTogether(headline)
+        self.detail = ViewerCopyWrapping.keepingTailTogether(detail)
+        self.buttons = buttons
+    }
+
     /// A live session shows nothing over the canvas; every other phase does.
     public var isOverlayVisible: Bool { phase != .live }
 
@@ -61,9 +77,10 @@ public enum ViewerSessionAction: Equatable, Sendable {
     case tryAgain
     case stopTrying
     case quit
-    /// The `.ended` phase's own single action -- never resumes the target
-    /// that just ended, always switches to a session canvas, and only ever
-    /// fires on the person's own press: nothing here is automatic.
+    /// Offered by the `.ended` phase when the host offers a private desktop --
+    /// never resumes the target that just ended, always switches to a session
+    /// canvas, and only ever fires on the person's own press: nothing here is
+    /// automatic.
     case connectAsVirtualDisplay
     /// Offered when the host did not prove it is the machine this one
     /// paired with: re-pinning its key is the only fix, and only the pairing
@@ -100,9 +117,14 @@ public enum ViewerSessionEvent: Equatable, Sendable {
     /// `ViewerSessionFailureCopy`/`HostScreenRefusalCopy` before this call:
     /// this state machine holds no wire vocabulary of its own, the same way
     /// `ClientReconnectEvent.attemptFailed`'s text lives outside this type.
-    /// `offersVirtualDisplay` is false when the host said it opens no
-    /// session canvas, so the panel offers none.
-    case hostScreenConnectEnded(reasonLine: String, offersVirtualDisplay: Bool = true)
+    /// `offersVirtualDisplay` is true only for a confirmed private desktop
+    /// offer. An unknown capability keeps the same-target retry instead.
+    /// `screenNeverCameUp` is true when the host screen asked for was never
+    /// shown, even in a window that was live on another target before, so it
+    /// is not reported as a session that ended.
+    case hostScreenConnectEnded(
+        reasonLine: String, offersVirtualDisplay: Bool = false, screenNeverCameUp: Bool = false
+    )
     /// One dial attempt ended without a session and the reconnect policy is
     /// about to try again -- the already-translated sentence, same
     /// discipline as `hostScreenConnectEnded`: this state machine holds no
@@ -140,7 +162,8 @@ public enum ViewerSessionEvent: Equatable, Sendable {
 /// sequence — first connect, live, drop, redial, stop, try again, give up — is
 /// verifiable as a pure event stream.
 public struct ViewerSessionStateMachine: Equatable, Sendable {
-    /// The host name as it is written on screen, verbatim from the caller.
+    /// The host name as it is written on screen: the caller's own name, held
+    /// together so a headline never breaks inside it.
     private let hostName: String
     /// Dial attempts since the last live canvas, or since the user asked for
     /// another go. Zero while live, so the next outage does not inherit the
@@ -152,10 +175,15 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
     /// describes is over: a canvas came up, the person asked to try again,
     /// or they stopped trying.
     private var lastFailureLine: String?
+    /// Whether the picture on screen froze at an ending that was not a dropped
+    /// link: a person at the host stopping the session, the host naming a
+    /// cause, or a host screen that ended. The first reconnecting panel after
+    /// Try Again says where the picture froze, so it must not call that a drop.
+    private var endedWithoutADrop = false
     public private(set) var status: ViewerSessionStatus
 
     public init(hostName: String) {
-        self.hostName = hostName
+        self.hostName = ViewerCopyWrapping.name(hostName)
         status = Self.connecting(hostName: self.hostName, attempt: 0, lastFailureLine: nil)
     }
 
@@ -176,8 +204,8 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
                     tone: .info,
                     eyebrow: "CONNECTING",
                     headline: "Connecting to \(hostName)…",
-                    detail: "Attempt \(attempt) did not connect. \(reasonLine)",
-                    buttons: Self.connectingButtons
+                    detail: "\(reasonLine) Sensorium is trying again.",
+                    buttons: Self.retryingButtons
                 )
             case .reconnecting:
                 status = reconnecting()
@@ -188,6 +216,7 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
             attempt = 0
             hasBeenLive = true
             lastFailureLine = nil
+            endedWithoutADrop = false
             status = ViewerSessionStatus(
                 phase: .live,
                 tone: .ok,
@@ -197,18 +226,20 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
                 buttons: []
             )
         case .sessionEnded:
+            endedWithoutADrop = false
             status = ViewerSessionStatus(
                 phase: .lost,
                 tone: .bad,
                 eyebrow: "SESSION LOST",
                 headline: "Connection to \(hostName) lost.",
-                detail: "The picture behind this is frozen from before the drop.",
+                detail: "The picture is frozen where the connection dropped. Trying again reconnects.",
                 buttons: Self.recoveryButtons
             )
         case let .stoppedByHost(reasonLine):
             // Cleared like `.stopRequested`'s: the last dial did not fail, so
             // there is nothing about an attempt for a later panel to repeat.
             lastFailureLine = nil
+            endedWithoutADrop = true
             status = ViewerSessionStatus(
                 phase: .lost,
                 tone: .bad,
@@ -223,6 +254,7 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
             )
         case let .hostEnded(reasonLine):
             lastFailureLine = nil
+            endedWithoutADrop = true
             status = ViewerSessionStatus(
                 phase: .lost,
                 tone: .bad,
@@ -238,7 +270,8 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
                 tone: .bad,
                 eyebrow: "STOPPED",
                 headline: "Stopped trying to reach \(hostName).",
-                detail: "Nothing is being retried now. Choose Try Again when that machine is awake, or quit.",
+                detail: "Nothing is being retried now. Choose \(Self.tryAgainName) when that machine is awake, "
+                    + "or quit. Trying again reconnects.",
                 buttons: Self.recoveryButtons
             )
         case .retryRequested:
@@ -248,24 +281,30 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
                 ? reconnecting()
                 : Self.connecting(hostName: hostName, attempt: attempt, lastFailureLine: lastFailureLine)
         case .gaveUp:
+            endedWithoutADrop = false
             status = ViewerSessionStatus(
                 phase: .lost,
                 tone: .bad,
                 eyebrow: "SESSION LOST",
                 headline: "Cannot reach \(hostName).",
-                detail: "Sensorium has stopped retrying. Check that it is awake, and that both machines "
-                    + "are on the same network or have Tailscale connected, then choose Try Again.",
+                detail: "Sensorium has stopped retrying. "
+                    + "\(ViewerSessionFailureCopy.reachabilityChecklist(hostLabel: hostName)), "
+                    + "then choose \(Self.tryAgainName). Trying again reconnects.",
                 buttons: Self.recoveryButtons
             )
-        case let .hostScreenConnectEnded(reasonLine, offersVirtualDisplay):
+        case let .hostScreenConnectEnded(reasonLine, offersVirtualDisplay, screenNeverCameUp):
+            let sessionEnded = hasBeenLive && !screenNeverCameUp
+            endedWithoutADrop = true
             status = ViewerSessionStatus(
                 phase: .ended,
                 tone: .bad,
-                eyebrow: hasBeenLive ? "SESSION ENDED" : "NOT STARTED",
-                headline: hasBeenLive
+                eyebrow: sessionEnded ? "SESSION ENDED" : "NOT STARTED",
+                headline: sessionEnded
                     ? "The host-screen session with \(hostName) ended."
                     : "Could not show a host screen from \(hostName).",
-                detail: reasonLine,
+                detail: offersVirtualDisplay
+                    ? "\(reasonLine) \(Self.privateDesktopExplanation(hostName: hostName))"
+                    : reasonLine,
                 buttons: offersVirtualDisplay ? Self.endedButtons : Self.endedWithoutVirtualDisplayButtons
             )
         case let .unverifiedHostConnectEnded(reasonLine):
@@ -298,30 +337,44 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
         ViewerSessionButton(action: .yourMachines, title: "Your Machines", isPrimary: false)
     ]
 
-    /// `Stop Trying` is what makes a reconnect wait finite -- the retry
-    /// policy itself has no attempt limit.
-    private static let reconnectingButtons = [
+    /// `Cancel` is what makes a retry finite -- the retry policy itself has no
+    /// attempt limit. Carried by the reconnecting panel and by a connecting
+    /// panel once an attempt has failed; a first connect with no failure yet
+    /// has nothing to stop. It leads the other two so a stray Return lands on
+    /// it and not on Quit.
+    private static let retryingButtons = [
         ViewerSessionButton(action: .quit, title: "Quit Sensorium", isPrimary: false),
-        ViewerSessionButton(action: .stopTrying, title: "Stop Trying", isPrimary: false)
+        ViewerSessionButton(action: .stopTrying, title: "Cancel", isPrimary: false),
+        ViewerSessionButton(action: .yourMachines, title: "Your Machines", isPrimary: false)
     ]
 
-    /// A refusal is a dead end without the list beside it: the machine that
-    /// refused may stay that way all night, so Your Machines is the filled
-    /// default -- it sits rightmost, the way macOS itself places a default
-    /// button in a horizontal row. The private desktop is opt-in and starts
-    /// only when named, so Connect with a Virtual Display must never be
-    /// what a stray Return fires.
+    /// A refusal where the host offers a private desktop: the way out, the
+    /// private desktop, the list, and the way back. Try Again is the filled
+    /// default and sits rightmost, as it does in `recoveryButtons`, because
+    /// the body above it says what trying again asks for. The private desktop
+    /// is opt-in and starts only when named, so Connect to a Private Desktop
+    /// must never be what a stray Return fires.
     private static let endedButtons = [
+        ViewerSessionButton(action: .quit, title: "Quit Sensorium", isPrimary: false),
         ViewerSessionButton(
-            action: .connectAsVirtualDisplay, title: "Connect with a Virtual Display", isPrimary: false
+            action: .connectAsVirtualDisplay, title: "Connect to a Private Desktop", isPrimary: false
         ),
-        ViewerSessionButton(action: .yourMachines, title: "Your Machines", isPrimary: true)
+        ViewerSessionButton(action: .yourMachines, title: "Your Machines", isPrimary: false),
+        ViewerSessionButton(action: .tryAgain, title: "Try Again", isPrimary: true)
     ]
 
-    private static let endedWithoutVirtualDisplayButtons = [
-        ViewerSessionButton(action: .quit, title: "Quit Sensorium", isPrimary: false),
-        ViewerSessionButton(action: .yourMachines, title: "Your Machines", isPrimary: true)
-    ]
+    /// Said beside the reason whenever the panel carries Connect to a Private
+    /// Desktop, so the button names something the person has already been told
+    /// about. It names the machine because the reason before it may be about a
+    /// person there, not the machine.
+    private static func privateDesktopExplanation(hostName: String) -> String {
+        "\(hostName) offers a private desktop instead: a separate desktop that isn\u{2019}t shown on its screens."
+    }
+
+    /// How the Try Again button is named inside a sentence.
+    private static let tryAgainName = ViewerCopyWrapping.control("Try Again")
+
+    private static let endedWithoutVirtualDisplayButtons = recoveryButtons
 
     /// A certificate pin or host key mismatch is security-relevant and
     /// terminal: re-pinning the key is the only fix, so it leads, and it is
@@ -339,7 +392,7 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
     /// the runner checks that every state's row is listed.
     public static let buttonRows: [[String]] = [
         connectingButtons,
-        reconnectingButtons,
+        retryingButtons,
         recoveryButtons,
         endedButtons,
         endedWithoutVirtualDisplayButtons,
@@ -361,7 +414,7 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
             headline: "Connecting to \(hostName)…",
             detail: lastFailureLine.map { "Attempt \(attempt) is under way. Last attempt: \($0)" }
                 ?? "The picture appears here as soon as the connection is up.",
-            buttons: connectingButtons
+            buttons: lastFailureLine == nil ? connectingButtons : retryingButtons
         )
     }
 
@@ -378,7 +431,7 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
     private func reconnecting() -> ViewerSessionStatus {
         let shown = max(attempt, 1)
         var detail = shown <= 1
-            ? "The picture is paused from before the connection dropped."
+            ? "The picture is frozen where \(endedWithoutADrop ? "the session ended" : "the connection dropped")."
             : "If it does not come back, check that it is awake and on the same network."
         if let lastFailureLine {
             detail += " \(lastFailureLine)"
@@ -389,7 +442,7 @@ public struct ViewerSessionStateMachine: Equatable, Sendable {
             eyebrow: "RECONNECTING",
             headline: "Reconnecting to \(hostName)…",
             detail: detail,
-            buttons: Self.reconnectingButtons
+            buttons: Self.retryingButtons
         )
     }
 }

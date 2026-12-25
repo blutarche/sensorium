@@ -327,7 +327,7 @@ final class ClientSessionHost {
             // attempt; stop instead and wait for the person here, the same
             // way a host's own refusal already ends the run without
             // retrying. Decided above, before `transport.start()`.
-            throw ClientSessionError.hostScreenRefused("host-screen-retry-needs-person")
+            throw ClientSessionError.hostScreenRefused(HostScreenRefusalCopy.retryNeedsPersonReason)
         }
         do {
             try await transport.start(timeout: SessionTimeouts.remoteDefault.handshake)
@@ -443,6 +443,7 @@ final class ClientSessionHost {
             }
         }
         primaryWindow.updateIsHostScreenSession(isHostScreenSession)
+        primaryWindow.updateMacOSShortcutsAvailable(await controller.supportsMacOSShortcuts)
         // A fresh session's own modes, or none: the host sends its list
         // unprompted once a host screen is live, and a session canvas has
         // no host screen whose resolution this menu could change.
@@ -789,8 +790,14 @@ final class ClientSessionHost {
             onFailureBeforeLive?(failure)
             return
         }
+        let screenNeverCameUp: Bool
+        if case let .hostScreenRefused(reason) = failure {
+            screenNeverCameUp = HostScreenRefusalCopy.screenNeverCameUp(reason: reason)
+        } else {
+            screenNeverCameUp = false
+        }
         applyStatus(sessionState.handle(.hostScreenConnectEnded(
-            reasonLine: reasonLine, offersVirtualDisplay: hostOffersCanvas
+            reasonLine: reasonLine, offersVirtualDisplay: hostOffersCanvas, screenNeverCameUp: screenNeverCameUp
         )))
     }
 
@@ -870,7 +877,8 @@ final class ClientSessionHost {
     func selectRealScreen(token: Data?) {
         let target: SessionTarget
         let label: String?
-        if let token, let entry = lastHostScreenOffer.first(where: { $0.opaqueToken == token }) {
+        if let token {
+            guard let entry = lastHostScreenOffer.first(where: { $0.opaqueToken == token }) else { return }
             target = .hostScreen(displayIdentity: entry.displayIdentity)
             label = entry.label
         } else {

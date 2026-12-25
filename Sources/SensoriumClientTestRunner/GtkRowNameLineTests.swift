@@ -75,8 +75,8 @@ func testGtkYourMachinesTextSitsOnMacLinesTests() {
     )
     // An address long enough that the row's detail wraps onto a second line.
     let long = SavedHost(
-        displayName: "Alexandria-Whitfield-Sinclairs-Laptop-16-inch-M4-Max",
-        host: "alexandria-whitfield-sinclairs-laptop.tail1234.ts.net", port: 7777,
+        displayName: "Workstation-West-Annex-Render-Node-07-Rack-B-Gpu-Bay",
+        host: "workstation-west-annex-render-node-07.tail1234.ts.net", port: 7777,
         hostPublicKey: Data([4]), tlsCertificateHash: Data([4, 4]), lastConnectedAt: Date(timeIntervalSince1970: 500)
     )
     let devices = [
@@ -170,7 +170,7 @@ private func textLabels(under widget: UnsafeMutableRawPointer) -> [(UnsafeMutabl
         (GtkViewerStyle.Class.detail, 12, false),
         (GtkViewerStyle.Class.rowName, 14, false),
         (GtkViewerStyle.Class.rowDetail, 12, false),
-        (GtkViewerStyle.Class.deviceSubtitle, 11, true)
+        (GtkViewerStyle.Class.deviceSubtitle, 12, false)
     ]
     var found: [(UnsafeMutableRawPointer, Double, Bool)] = []
     var child = gtk_widget_get_first_child(sensorium_gtk_widget(widget))

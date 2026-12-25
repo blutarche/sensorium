@@ -108,7 +108,7 @@ public struct HostOperatorStatus: Equatable {
     /// Why hosting is not running, when the cause is specifically the key
     /// that identifies this machine -- kept apart from `problem` (a plain
     /// string) so the window can offer the two actions that fix it, "Try
-    /// again" and "Make a new key," without matching the string a bind
+    /// Again" and "Make a New Key," without matching the string a bind
     /// failure or a missing Tailscale connection also happens to set.
     /// Mutually exclusive with `problem` in practice: `reportProblem` and
     /// `reportIdentityProblem` each clear the other.
@@ -119,6 +119,12 @@ public struct HostOperatorStatus: Equatable {
     /// window must go on saying so rather than returning to a status that
     /// implies a machine ready to serve.
     public var captureUnavailable: Bool = false
+    /// Why this machine cannot make a private desktop, found by the launch
+    /// probe while "Offer a private desktop" was on. Holds for the rest of
+    /// the run. Never a reason hosting is not running: host screen needs no
+    /// private desktop, so the status card ignores it and only the line
+    /// under the switch shows it.
+    public var privateDesktopUnavailableReason: String?
     /// The viewer's own reported round trip for the live session, already
     /// smoothed and staleness-checked by `HostPingDisplay` -- `nil` whenever
     /// there is no session to measure or none has reported a usable sample
@@ -163,7 +169,7 @@ public struct HostOperatorPermissionAlert: Equatable, Sendable {
     /// The status-item menu's own title — Title Case, like every other menu
     /// item there.
     public let title: String
-    /// The host window's button label for the same alert — sentence case,
+    /// The host window's button label for the same alert — Title Case,
     /// like every other button in that window.
     public let windowButtonTitle: String
     /// What stops working until it is granted.
@@ -199,21 +205,23 @@ public struct HostOperatorPresentation: Equatable, Sendable {
     public let detailIsWarning: Bool
     /// Set only while `eyebrow`/`headline`/`detail` are this machine's own
     /// identity failure -- the one case `HostSetupWindowController` offers
-    /// its "Make a new key" button for.
+    /// its "Make a New Key" button for.
     public let identityProblem: HostIdentityFailureCopy?
 
+    #if os(macOS)
     /// Gold for an eyebrow that says something needs action or failed --
     /// "COULD NOT START", "SCREEN RECORDING NEEDED" -- grey for a neutral
     /// status like "READY". Every surface that draws `eyebrow` reads this
     /// rather than choosing a colour of its own, so the two stay in step.
     public var eyebrowColor: DesignColor {
         switch eyebrow {
-        case "COULD NOT START", "SCREEN RECORDING NEEDED":
+        case "COULD NOT START", "SCREEN RECORDING NEEDED", "CAPTURE STOPPED":
             return CanvasDesign.warn
         default:
-            return CanvasDesign.muted2
+            return CanvasDesign.muted
         }
     }
+    #endif
 
     /// Shown under the code and its countdown, in both the host window's
     /// own card and the menu bar's own panel -- whoever reads six digits
@@ -222,6 +230,12 @@ public struct HostOperatorPresentation: Equatable, Sendable {
 }
 
 extension HostOperatorStatus {
+    /// What a viewer is told about a private desktop: the person's switch,
+    /// unless this run found the machine cannot make one.
+    public func offersPrivateDesktop(whenSwitchedOn switchedOn: Bool) -> Bool {
+        switchedOn && privateDesktopUnavailableReason == nil
+    }
+
     public func presentation(now: Date) -> HostOperatorPresentation {
         var alerts = Self.alerts(for: permissions)
         var eyebrow: String
@@ -253,11 +267,11 @@ extension HostOperatorStatus {
             // its own detail, under a generic headline.
             switch problem {
             case HostStartupProblemCopy.noTailnetAddress:
-                headline = "Tailscale is not running"
+                headline = "Tailscale is not running."
             case HostStartupProblemCopy.tailscaleNotInstalled:
-                headline = "Tailscale is not installed"
+                headline = "Tailscale is not installed."
             default:
-                headline = "Could not start hosting"
+                headline = "Could not start hosting."
             }
             detail = problem ?? ""
             indicator = .attention
@@ -268,25 +282,25 @@ extension HostOperatorStatus {
             // seen there. It still must not instruct the operator to use a
             // Start Hosting control this app has never offered.
             eyebrow = "STATUS"
-            headline = "This machine is not hosting"
+            headline = "This machine is not hosting."
             detail = "No machine is connected."
             indicator = .idle
         case .hosting:
             eyebrow = "READY"
-            headline = "Waiting for a machine to connect"
+            headline = "Waiting for a machine to connect."
             // No detail: the headline already says this, and a pairing
             // request below fills the line in when there is one.
             detail = ""
             indicator = .idle
         case let .pairingApproved(deviceName):
             eyebrow = "WAITING"
-            headline = "Waiting for \(deviceName) to finish pairing"
+            headline = "Waiting for \(deviceName) to finish pairing."
             detail = "Code accepted. \(deviceName) is connecting."
             indicator = .waiting
         case let .serving(peerName):
-            eyebrow = "CONNECTED"
+            eyebrow = "SHARING PRIVATE DESKTOP"
             headline = "Connected to \(peerName)"
-            detail = "It sees and controls a virtual display, not this machine’s own screen."
+            detail = "It sees and controls a private desktop, separate from this machine’s screens."
             indicator = .serving
         case let .servingHostScreen(peerName, displayName):
             eyebrow = "SHARING HOST SCREEN"
@@ -294,7 +308,7 @@ extension HostOperatorStatus {
             // Deliberately the opposite claim from `.serving`'s: this mode
             // exists precisely because the virtual-display sentence would
             // be false here. Every privacy claim is mode-specific.
-            detail = "It sees and controls \(displayName) \u{2014} this machine’s own screen, not a virtual display."
+            detail = "It sees and controls \(displayName) \u{2014} this machine’s own screen."
             menuBarTitle = peerName
             indicator = .servingHostScreen
         }
@@ -330,7 +344,7 @@ extension HostOperatorStatus {
             }
             // An expired code leaves `code` `nil`, the same as never having
             // shown one -- the pairing-code section falls back to its own
-            // "Show pairing code" button rather than a second wording here.
+            // "Show Pairing Code" button rather than a second wording here.
             //
             // Naming who is asking is the whole point of showing the code
             // automatically instead of waiting for the operator to reveal it,
@@ -347,7 +361,7 @@ extension HostOperatorStatus {
         // for anyone who is not, and has exactly one thing worth saying.
         if captureUnavailable {
             eyebrow = "CAPTURE STOPPED"
-            headline = "Quit Sensorium Host and open it again"
+            headline = "Quit Sensorium Host and open it again."
             detail = "This machine has stopped handing Sensorium Host any picture to send. "
                 + "Opening it again is the only thing that restores it."
             indicator = .attention
@@ -368,7 +382,7 @@ extension HostOperatorStatus {
         var detailIsWarning = false
         if !isConnected, let screenRecordingAlert = alerts.first(where: { $0.kind == .screenRecording }) {
             eyebrow = "SCREEN RECORDING NEEDED"
-            headline = "Screen Recording is not allowed"
+            headline = "Screen Recording is not allowed."
             detail = screenRecordingAlert.detail
             screenRecordingReplacesStatusCard = true
         }
@@ -416,7 +430,7 @@ extension HostOperatorStatus {
             alerts.append(HostOperatorPermissionAlert(
                 kind: .screenRecording,
                 title: "Open Screen Recording Settings",
-                windowButtonTitle: "Open Screen Recording settings",
+                windowButtonTitle: "Open Screen Recording Settings",
                 // Names the consequence and where the permission lives, so
                 // the sentence stands alone on surfaces without the button.
                 detail: "No machine can see a screen until you allow Screen Recording for Sensorium Host in System Settings.",
@@ -427,7 +441,7 @@ extension HostOperatorStatus {
             alerts.append(HostOperatorPermissionAlert(
                 kind: .accessibility,
                 title: "Open Accessibility Settings",
-                windowButtonTitle: "Open Accessibility settings",
+                windowButtonTitle: "Open Accessibility Settings",
                 detail: "Until you allow Accessibility, your other machine cannot type or click.",
                 settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
             ))
@@ -610,6 +624,14 @@ public final class HostOperatorStatusStore {
     /// untrue while this process runs.
     public func recordCaptureUnavailable() {
         status.captureUnavailable = true
+        notify()
+    }
+
+    /// The launch probe found this machine cannot make a private desktop.
+    /// Recorded like `recordCaptureUnavailable`, for the rest of the run,
+    /// and left alone by everything that starts, stops or fails hosting.
+    public func recordPrivateDesktopUnavailable(_ reason: String) {
+        status.privateDesktopUnavailableReason = reason
         notify()
     }
 

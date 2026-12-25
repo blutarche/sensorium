@@ -41,7 +41,7 @@ public struct YourMachinesRow: Equatable, Sendable {
     /// trying a host screen this saved machine's own "Start with"
     /// preference named -- nothing here is automatic beyond that:
     /// the row's own "\u{2026}" menu offers the one explicit way out,
-    /// "Connect with a virtual display", the same title and action
+    /// "Connect to a Private Desktop", the same action
     /// `ViewerSessionAction.connectAsVirtualDisplay` already carries for
     /// the live session panel's own button. `false` for every other
     /// failure, and reset to `false` the moment a fresh attempt starts.
@@ -53,11 +53,13 @@ public struct YourMachinesRow: Equatable, Sendable {
     /// after -- `dot` carries a pulsing marker alongside it rather than
     /// replacing the words a second time. A failed or stopped attempt also
     /// keeps the address and appends a short reason -- the full explanation
-    /// belongs to the status panel, not this row. A long reason wraps, and
-    /// the row grows with it rather than truncating what went wrong.
+    /// belongs to the status panel, not this row; a failed one adds that
+    /// another attempt is coming. A long reason wraps, and the row grows with
+    /// it rather than truncating what went wrong.
     ///
     /// A machine paired without a name is titled by its address, so its line
-    /// is the status alone, and empty when there is none.
+    /// is the status alone. Either way a row says its status is unknown when
+    /// there is none, so every row has a state word and the same height.
     public var detail: String {
         let status: String?
         switch activity {
@@ -71,22 +73,28 @@ public struct YourMachinesRow: Equatable, Sendable {
             status = "connecting\u{2026}"
         case .stopping:
             status = "stopping\u{2026}"
-        case let .failed(_, reason), let .stopped(_, reason):
+        case let .failed(_, reason):
+            // A wrapped line never strands "again…" on its own.
+            status = "\(reason), trying\u{00A0}again\u{2026}"
+        case let .stopped(_, reason):
             status = reason
         }
+        let shown = status ?? "status unknown"
         if name == address {
-            return status ?? ""
+            return shown
         }
-        return status.map { "\(address) \u{2014} \($0)" } ?? address
+        // A line that wraps breaks before the dash, never between it and the status.
+        return "\(address) \u{2014}\u{00A0}\(shown)"
     }
 
-    /// The dot beside the detail line, or none where nothing is worth
-    /// marking. Idle reads `isOnline` the same way `detail` does --
-    /// unknown reachability draws no dot, the same restraint that keeps an
-    /// unmentioned machine from being called offline. A connecting or
-    /// stopping attempt draws the one dot that pulses, in place of the
-    /// words this line no longer needs to carry alone. A failed or stopped
-    /// attempt draws none: its own line already says everything.
+    /// The dot beside the detail line. `offline` stands for a machine that
+    /// cannot be reached, whether `tailscale status` says so or the last
+    /// attempt did. `nil` is a machine nothing is known about, the same
+    /// restraint that keeps an unmentioned machine from being called offline;
+    /// the row still draws a dot there, a neutral one, so every address
+    /// starts at the same place. A connecting or stopping attempt, or a
+    /// failed one that will be retried, draws the one dot that pulses, in
+    /// place of the words this line no longer needs to carry alone.
     public enum RowDot: Equatable, Sendable {
         case online
         case offline
@@ -101,10 +109,10 @@ public struct YourMachinesRow: Equatable, Sendable {
             case .some(true): return .online
             case .some(false): return .offline
             }
-        case .connecting, .stopping:
+        case .connecting, .stopping, .failed:
             return .activity
-        case .failed, .stopped:
-            return nil
+        case .stopped:
+            return .offline
         }
     }
 
@@ -137,15 +145,24 @@ public enum YourMachinesClickOutcome: Equatable, Sendable {
 /// attempt that has failed but not yet been retried -- is verified without
 /// AppKit.
 public struct YourMachinesWindowModel: Equatable, Sendable {
-    public static let heading = "Your Machines"
-    /// An empty state says what is empty; the button beside it says what to
-    /// do about it, so this sentence does not have to.
-    public static let emptySentence = "No machine is paired with this one yet."
+    public static let heading = "Your machines"
+    /// What is empty, as the heading over the line that says what to do.
+    public static let emptyHeading = "Nothing paired yet."
+    /// The one thing to do about it.
+    public static let emptySentence = ViewerCopyWrapping.keepingTailTogether(
+        "Choose \(ViewerCopyWrapping.control(addTitle)) to pair with one."
+    )
     public static let addTitle = "Add a Machine"
     /// A row's own menu item, above Forget, and the words of the step it opens.
     public static let renameTitle = "Rename\u{2026}"
-    public static let renameHeading = "Rename This Machine"
-    public static let renameHint = "The name is kept on this machine only. Leave it empty to use the original."
+    /// Names the machine being renamed, which is the remote one: the hint
+    /// beneath says "this machine" for the local one.
+    public static func renameHeading(for name: String) -> String {
+        name.isEmpty ? "Rename" : "Rename \(ViewerCopyWrapping.name(name))"
+    }
+    public static let renameHint = ViewerCopyWrapping.keepingTailTogether(
+        "Only this machine sees this name. Leave it empty to use the name it had when it was paired."
+    )
     public static let renameConfirmTitle = "Rename"
     public static let renameCancelTitle = "Cancel"
 

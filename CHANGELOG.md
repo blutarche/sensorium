@@ -8,6 +8,194 @@ once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-27
+
+### Added
+
+- The Linux host updates itself. It checks for a signed release when it
+  starts and every six hours, and installs it once no machine is connected.
+  The host window says which version is waiting, and why an update failed.
+- The Linux release carries the host's update archive and its signed
+  manifest beside the viewer's. A host on 0.7.0 cannot update itself, so
+  install this release's `sensorium-host` package by hand once.
+
+## [0.7.0] - 2026-11-27
+
+### Added
+
+- A Linux host. The Fedora package `sensorium-host` shares this machine's
+  screens on KDE Plasma 6. It asks for screen sharing through the system's
+  remote control dialog, once. Tick **Allow restoring on future sessions** and
+  it never asks again. Pairing, arming, Ask first, the live session indicator
+  and the session log work as on the macOS host.
+- The Linux host offers each physical monitor. The viewer's **Screen** menu
+  switches between them.
+- The Linux release carries the host's Fedora package, `sensorium-host`, beside
+  the viewer's.
+
+### Changed
+
+- The Linux host captures a monitor only while a viewer watches it. With
+  nobody connected it uses no capture at all.
+- The screen sharing dialog the Linux host shows stays open until someone
+  answers it.
+
+### Fixed
+
+- Switching screens from the viewer no longer fails with "already live" while
+  the host is still stopping the previous screen.
+
+## [0.6.0] - 2026-11-05
+
+### Added
+
+- The Linux viewer updates itself. It checks a signed manifest at launch and
+  every six hours, downloads the signed archive, tests it, and switches to it
+  when you choose **Restart Now**. It needs no password and does not touch
+  the system package. If the new version does not start, the previous one is
+  restored. Your Machines shows the same update line as the macOS viewer, and
+  the Sensorium menu gains **Check for Updates** and
+  **Check for Updates Automatically**.
+- The Linux release carries `Sensorium-<version>-linux-x86_64.tar.gz` beside
+  the Fedora package. Install this version from the package once; later
+  versions arrive through the viewer.
+
+## [0.5.14] - 2026-11-03
+
+### Added
+
+- **Dim When Unfocused** in the viewer's View menu: a slider from 0% to 100%,
+  default 0%. A session window that is not focused is darkened by that
+  amount and returns to full brightness when it is focused again.
+
+## [0.5.13] - 2026-11-03
+
+### Fixed
+
+- The Fedora package carries the gradient app icon. Version 0.5.12 shipped it
+  with the previous solid icon.
+
+## [0.5.12] - 2026-11-03
+
+### Changed
+
+- The app icons use an accent gradient: on the viewer's front screen and on
+  the host's back screen. The macOS icons are full-bleed, so macOS 26 no
+  longer sets them on a light plate.
+- The host's menu bar item draws the Sensorium mark instead of a plain
+  rectangle, and its status card fills the menu when a longer row widens it.
+- Host Setup lists paired machines as compact rows. Rename, ask first, the
+  key and Remove are in each row's More menu. The window now fits the screen
+  and scrolls.
+- The host menu shows sharing with paired machines as one submenu, so the
+  menu stays the same height however many machines are paired.
+
+## [0.5.11] - 2026-11-03
+
+### Changed
+
+- Light appearance uses the Blutarche design system's own light theme: cool
+  near-white surfaces, white panels and near-black text.
+
+## [0.5.10] - 2026-11-03
+
+### Added
+
+- System, Light and Dark appearance choices in both macOS apps. System is
+  the default, and each app remembers its own choice.
+
+### Changed
+
+- The host's connected indicator starts as the small corner pill.
+
+
+## [0.5.9] - 2026-10-25
+
+### Changed
+
+- Buttons read in Title Case in both apps, and headings in sentence case.
+  Cancel sits left of the default button.
+- The viewer calls a session-owned virtual display a private desktop
+  everywhere, as the host does.
+- Status panels and notices keep a machine name whole and never leave one
+  word alone on a line. Each panel's text says what its main button does.
+- Every machine in Your machines shows a status dot. A machine that cannot
+  be reached says so in plain words.
+- The stream diagnostics line their figures up on one grid, and the lost
+  session panel no longer covers them.
+- The host window says what to do when no machine has paired yet, and the
+  rename sheet dims the window behind it.
+- The viewer's Screen menu, Start with menu and machine rows offer a
+  Private Desktop by that name.
+- A machine row that failed to connect says it is trying again, and Cancel
+  stops the retry. Reconnecting offers Cancel and Your Machines.
+- Adding a machine without Tailscale installed offers Download Tailscale,
+  and the pairing code field has a label.
+- The host's menu-bar panel offers Open Screen Recording Settings when the
+  permission is missing. Make a New Key now says every paired machine must
+  pair again.
+- A paired machine with no name reads Unnamed machine, and every row shows
+  its key.
+- Rename sheets name the machine being renamed. A failed update says which
+  version keeps running, in the warning colour, and an update waiting on a
+  session says when it installs.
+- The panel that says Sensorium is trying again offers Cancel, and the
+  private desktop is explained wherever it is offered. Machines in Add a
+  machine show the same status dot as Your machines.
+- The host lists the screens a paired machine may share without splitting a
+  display name, and its paired machine cards line up with the cards around
+  them.
+- The Fedora viewer matches the macOS one: the same headings, labels,
+  button order, status dots, notices, shortcut strip and diagnostics. A
+  shortcut strip closed with Escape stays closed while the pointer rests
+  where its handle was.
+- The private desktop launcher says Escape leaves it. The host's update
+  line stays empty until a check answers, its menu offers Open Screen
+  Recording Settings once, and the ask-first checkbox sits under Share host
+  screen.
+- The stream diagnostics tell the target frame rate from the measured one,
+  keep an address's port whole, and leave out a limit with no reason.
+  Status panels say what Try Again does when no one answered or a session
+  could not resume, and an empty Your machines list has a heading.
+- Adding a machine without Tailscale says to start it or download it, the
+  same way on both viewers. On Fedora, borders stay crisp at 1.5x, the
+  About window uses the app's own look, a field reached with Tab shows a
+  focus ring, and the diagnostics and empty Your machines list match macOS.
+
+- A host that cannot create a private desktop continues to share host
+  screens and explains the limitation beneath its private desktop setting.
+- A refused host-screen connection offers Try Again alongside the explicit
+  private desktop choice. Retry messages distinguish a dropped connection
+  from a session someone ended.
+- Pairing labels describe the address fallback accurately, and recovery
+  messages name the controls that perform the next step.
+- The Linux shortcut strip shows delayed tooltips, handles Escape locally,
+  and remembers acknowledgement of the software video decoding notice.
+
+## [0.5.8] - 2026-10-24
+
+### Changed
+
+- A large picture is sent smaller while you scroll or drag, and sharp again
+  half a second after it stops moving, so scrolling keeps up. The host
+  judges motion from the pixels that changed, so a blinking caret, the
+  pointer or a small animation leaves the picture sharp.
+- The host now captures the screen in the colour format its video
+  encoder takes directly. The encoder no longer converts every frame
+  itself, which saves about 2 ms per frame on a full-size display. The
+  picture's colours are unchanged.
+- The host window has clearer status text, spacing and contrast.
+- Linux session menus have more space between their titles.
+
+### Fixed
+
+- Stream diagnostics scroll within the viewer window on macOS and Linux,
+  keeping every row and control reachable.
+- Host-screen recovery controls offer actions the connected host supports
+  and retry the same screen.
+- About Sensorium shows the packaged version on Linux.
+- The macOS viewer fills the available screen when maximized.
+
 ## [0.5.6] - 2026-10-23
 
 ### Removed
@@ -588,6 +776,7 @@ First public release.
   `Sensorium Host.app`, built with `Scripts/package-apps.sh`. No
   command-line interface for end users.
 
+[0.5.8]: https://github.com/blutarche/sensorium/releases/tag/v0.5.8
 [0.5.6]: https://github.com/blutarche/sensorium/releases/tag/v0.5.6
 [0.5.5]: https://github.com/blutarche/sensorium/releases/tag/v0.5.5
 [0.5.4]: https://github.com/blutarche/sensorium/releases/tag/v0.5.4

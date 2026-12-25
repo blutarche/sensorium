@@ -47,8 +47,9 @@ func testGtkViewerStylesheetTests() {
 }
 
 /// Each text role takes the token macOS draws it in: ink for primary text,
-/// `muted` for secondary, `muted2` for tertiary, and the dimmed colours an
-/// offline device's name and address take in `TailnetDeviceRow`.
+/// `muted` for secondary and for a placeholder, and `warn` for the
+/// startup-failure eyebrow and the update line's failure. An offline device's row takes the same colours as
+/// an online one's.
 func testGtkTextRoleColoursMatchMacOSTests() {
     let css = GtkViewerStyle.stylesheet
     typealias Class = GtkViewerStyle.Class
@@ -60,11 +61,10 @@ func testGtkTextRoleColoursMatchMacOSTests() {
         (".\(Class.muted)", palette.muted, "secondary: body text, a field's label and hint"),
         (".\(Class.detail)", palette.muted, "secondary: the line under a headline"),
         (".\(Class.rowDetail)", palette.muted, "secondary: a saved machine's address"),
-        (".\(Class.deviceSubtitle)", palette.muted, "secondary: a device's mono address"),
-        (".\(Class.eyebrow)", palette.muted2, "tertiary: an eyebrow"),
-        ("window.sensorium entry > text > placeholder", palette.muted2, "tertiary: a placeholder"),
-        (".\(Class.rowName).\(Class.offline)", palette.muted, "dimmed: an offline device's name"),
-        (".\(Class.deviceSubtitle).\(Class.offline)", palette.muted2, "dimmed: an offline device's address")
+        (".\(Class.deviceSubtitle)", palette.muted, "secondary: a device's address"),
+        (".\(Class.eyebrow)", palette.warn, "warning: the startup-failure eyebrow"),
+        (".\(Class.detail).\(Class.warn)", palette.warn, "warning: the update line that reports a failure"),
+        ("window.sensorium entry > text > placeholder", palette.muted, "secondary: a placeholder, which muted2 would leave under 4.5:1 on the field")
     ]
     for (selector, token, role) in roles {
         let colour = cssValue("color", in: cssRule(selector, in: css))
@@ -78,13 +78,15 @@ func testGtkTextRoleColoursMatchMacOSTests() {
 /// looked up in an icon theme, so its size and stroke are the ones set here.
 /// Each expectation is measured on the macOS previews at 2x, in points from
 /// where the GTK link's box starts: where the title starts, and the box the
-/// SF Symbol's ink fills.
+/// SF Symbol's ink fills. macOS centres every symbol in one fixed slot, so
+/// every title starts at the same x whatever the symbol's width.
 func testGtkLinkIconMatchesMacOSGlyphBoxTests() {
     typealias Box = (minX: Double, minY: Double, maxX: Double, maxY: Double)
     let macOS: [(GtkViewerStyle.LinkIcon, String, titleOffset: Double, ink: Box)] = [
-        (.lookAgain, "arrow.clockwise", 19, (3.0, 2.67, 12.0, 13.67)),
+        (.lookAgain, "arrow.clockwise", 24, (5.5, 2.67, 14.5, 13.67)),
         (.enterManually, "keyboard", 24, (3.5, 4.17, 16.25, 12.17)),
-        (.back, "chevron.left", 16, (2.5, 3.67, 7.5, 12.67))
+        (.back, "chevron.left", 24, (6.5, 3.67, 11.5, 12.67)),
+        (.download, "arrow.down.circle", 24, (4.5, 2.72, 14.6, 13.17))
     ]
     expect(
         GtkViewerStyle.LinkIcon.allCases == macOS.map(\.0),
@@ -112,7 +114,7 @@ func testGtkLinkIconMatchesMacOSGlyphBoxTests() {
 /// A saved machine's "\u{2026}" is three dots drawn from this source, where
 /// macOS draws the glyph. Measured on the macOS preview at 2x, relative to
 /// the row: the middle dot's centre 20.225pt in from the row's right edge and
-/// 4.815pt below its centre, 4.865pt between centres, 2.68pt across. Each
+/// level with its centre, 4.865pt between centres, 2.68pt across. Each
 /// placement is whole device pixels at the window's own scale, so the three
 /// rasterise alike at any scale, fractional ones included.
 func testGtkMoreDotsMatchMacOSTests() {
@@ -121,7 +123,7 @@ func testGtkMoreDotsMatchMacOSTests() {
     expect(size == 24, "the button is 24pt square, as on macOS -- got \(size)")
     let fromRight = size + ViewerChromeMetrics.Space.xs - Dots.middle.x
     expect(abs(fromRight - 20.225) < 0.01, "the middle dot is 20.225pt in from the row's right edge -- got \(fromRight)")
-    expect(abs(Dots.middle.y - size / 2 - 4.815) < 0.01, "and 4.815pt below the row's centre -- got \(Dots.middle.y - size / 2)")
+    expect(abs(Dots.middle.y - size / 2) < 0.01, "and level with the row's centre, as Cancel is -- got \(Dots.middle.y - size / 2) below it")
     expect(Dots.pitch == 4.865 && Dots.diameter == 2.68, "4.865pt apart and 2.68pt across -- got \(Dots.pitch), \(Dots.diameter)")
 
     for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -190,10 +192,17 @@ func testGtkViewerStylesheetOverridesTheThemeTests() {
         cssRule(".\(Class.row)", in: css).contains("background-color: \(palette.chromeBg2.hexString)"),
         "a row is the chromeBg2 surface SavedMachineRowButton draws"
     )
+    let rowAction = cssRule(".\(Class.rowAction)", in: css)
     check(
-        cssRule(".\(Class.rowAction)", in: css).contains("background-color: transparent")
-            && cssRule(".\(Class.rowAction)", in: css).contains("border: none"),
-        "a row's Cancel is bare text, as SavedMachineRowButton.cancelButton draws it"
+        rowAction.contains("background-color: \(palette.chromeBg2.hexString)")
+            && rowAction.contains("border: 1px solid \(palette.line.hexString)")
+            && cssRule(".\(Class.secondary)", in: css).contains("background-color: \(palette.chromeBg2.hexString)")
+            && cssRule(".\(Class.secondary)", in: css).contains("border: 1px solid \(palette.line.hexString)"),
+        "a row's Cancel is filled and outlined as the secondary button is, as SavedMachineRowButton.cancelButton draws it"
+    )
+    check(
+        rowAction.contains("min-height: 22px") && rowAction.contains("min-width: 62px"),
+        "and stays 24 by 64 outside its border, the size the row reserves for it"
     )
     check(
         cssRule(".\(Class.primary):disabled", in: css).contains("background-color: \(palette.chromeBg2.hexString)")
@@ -201,22 +210,28 @@ func testGtkViewerStylesheetOverridesTheThemeTests() {
         "a disabled primary button is outlined with muted2 text, as ViewerFormControls.style draws isEnabled false"
     )
     check(
-        cssRule(".\(Class.messageSecondary)", in: css).contains("background-color: \(palette.bg4.hexString)"),
-        "a message window's outlined button is filled bg4, as ViewerMessageWindowController draws it"
+        cssRule(".\(Class.messageSecondary)", in: css).contains("background-color: \(palette.chromeBg2.hexString)")
+            && cssRule(".\(Class.messageSecondary)", in: css).contains("border: 1px solid \(palette.line.hexString)"),
+        "a message window's outlined button is chromeBg2 with a line border, as ViewerMessageWindowController.outline draws it"
     )
 
     let eyebrow = cssRule(".\(Class.eyebrow)", in: css)
     check(
         eyebrow.contains("font-size: 12px")
-            && eyebrow.contains("color: \(palette.muted2.hexString)") && eyebrow.contains("letter-spacing: 2.64px"),
-        "the eyebrow is mono 12 muted2 at Tracking.widest, as ViewerMessageWindowController draws it"
+            && eyebrow.contains("color: \(palette.warn.hexString)") && eyebrow.contains("letter-spacing: 2.64px"),
+        "the eyebrow is mono 12 warn at Tracking.widest, as ViewerMessageWindowController draws it"
     )
     check(cssRule(".\(Class.detail)", in: css).contains("font-size: 12px"), "a message's detail is 12, as ViewerMessageWindowController draws it")
     check(cssRule(".\(Class.hint)", in: css).contains("font-size: 12px"), "a field's hint is 12, as ViewerFormControls.hintLabel draws it")
     let subtitle = cssRule(".\(Class.deviceSubtitle)", in: css)
     check(
-        subtitle.contains("monospace") && subtitle.contains("font-size: 11px"),
-        "a tailnet device's subtitle is mono 11, as TailnetDeviceRowButton draws it"
+        !subtitle.contains("monospace") && subtitle.contains("font-size: 12px"),
+        "a tailnet device's subtitle is the interface face at 12, as TailnetDeviceRowButton draws it"
+    )
+    check(
+        cssRule(".\(Class.dotUnknown)", in: css).contains("background-color: \(palette.muted2.hexString)")
+            && css.contains(".\(Class.dotUnknown)") && cssRule(".\(Class.dotUnknown)", in: css).contains("min-width: 6px"),
+        "a machine nothing is known about draws a muted2 6x6 dot, as SavedMachineRowButton.dot draws kind nil"
     )
     check(
         cssRule(".\(Class.dotOffline)", in: css).contains("background-color: \(palette.bad.hexString)"),
@@ -228,8 +243,8 @@ func testGtkViewerStylesheetOverridesTheThemeTests() {
         check(entry.contains(value), "a text field has \(value), as ViewerFormControls.textField draws it")
     }
     check(
-        cssRule("window.sensorium entry > text > placeholder", in: css).contains("color: \(palette.muted2.hexString)"),
-        "a placeholder is muted2, as ViewerFormControls.placeholder draws it"
+        cssRule("window.sensorium entry > text > placeholder", in: css).contains("color: \(palette.muted.hexString)"),
+        "a placeholder is muted, as ViewerFormControls.placeholder draws it"
     )
     // A bare `.code` would lose to `window.sensorium entry` on specificity.
     let code = cssRule("window.sensorium entry.\(Class.code)", in: css)
@@ -238,16 +253,20 @@ func testGtkViewerStylesheetOverridesTheThemeTests() {
         "the code field is 20 mono with no added tracking, as YourMachinesWindow.codeField draws it, in a rule that outranks the plain field's"
     )
     // GTK centres a field's text on the Linux face's own ascent and descent,
-    // which sets a sans or code field's text a point below the macOS field's;
-    // a 14pt mono field's already sits on it.
+    // which sets a field's text a point below the macOS field's.
     check(
         cssValue("margin-bottom", in: cssRule("window.sensorium entry > text", in: css)) == "2px"
-            && cssValue("margin-bottom", in: cssRule("window.sensorium entry.\(Class.monoField) > text", in: css)) == "0",
-        "a sans or code field's text sits a point above centre, a mono field's on it, as on macOS"
+            && !css.contains("sensorium-mono-field"),
+        "a field's text sits a point above centre, and no field but the code field is set in the mono face, as on macOS"
     )
+    // A Tab onto a field has to show where focus went, with the ring a
+    // focused row draws, and only on a keyboard's say-so: a field a step
+    // focuses on its own, or one clicked, draws none, as on macOS.
+    let fieldFocus = cssRule("window.sensorium entry:focus-visible", in: css)
+        .split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     check(
-        !css.contains("entry:focus"),
-        "a focused field draws no ring or border of its own, as ViewerFormControls.textField sets focusRingType none"
+        fieldFocus == ["border-color: \(palette.accent.hexString)"],
+        "a focused field draws the focused row's accent border and nothing else, got \(fieldFocus)"
     )
     let selection = cssRule("window.sensorium entry > text > selection", in: css)
     check(
@@ -319,16 +338,16 @@ func testGtkViewerStylesheetOverridesTheThemeTests() {
         )
     }
 
-    // macOS draws no focus ring and no hover on any of these controls: the
-    // form buttons and the row's "\u{2026}" never take keyboard focus there,
-    // and a row shows focus only as its selected border.
+    // macOS draws no hover on any of these controls, and the form buttons and
+    // the row's "\u{2026}" never take keyboard focus there. Focus shows as a
+    // row's selected border and as a field's.
     let outlines = css.matches(of: /outline: ([^;]+);/).map { String($0.1) }
     check(outlines.allSatisfy { $0 == "none" }, "no rule draws an outline, got \(outlines)")
     check(!css.contains(":hover"), "nothing changes under the pointer, as on macOS")
     let focusSelectors = css.matches(of: /([^\s,{}]+):focus-visible/).map { String($0.1) }
     check(
-        focusSelectors == [".\(Class.row)"],
-        "only a row changes with keyboard focus, got \(focusSelectors)"
+        focusSelectors == [".\(Class.row)", "entry"],
+        "only a row and a field change with keyboard focus, got \(focusSelectors)"
     )
     let rowFocus = cssRule(".\(Class.row):focus-visible", in: css)
         .split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -442,8 +461,8 @@ func cssPixels(_ property: String, in body: String) -> Double {
 }
 
 /// The Your Machines menu bar is styled to look like the one the session
-/// window paints: same height, padding, colours, font size, highlight and
-/// checkmark.
+/// window paints: same height, colours, font size, highlight and checkmark,
+/// with compact title padding for its fixed-width window.
 @MainActor
 func testGtkMenuBarMatchesPaintedBarTests() {
     let css = GtkViewerStyle.stylesheet
@@ -456,9 +475,9 @@ func testGtkMenuBarMatchesPaintedBarTests() {
     )
     let item = cssRule("window.sensorium menubar > item", in: css)
     expect(
-        item.contains("font-size: \(Int(Metrics.fontSize))px") && item.contains("padding: 0 \(Int(Metrics.itemPaddingX))px")
+        item.contains("font-size: \(Int(Metrics.fontSize))px") && item.contains("padding: 0 \(Int(Metrics.compactItemPaddingX))px")
             && item.contains("margin: \(Int(Metrics.titleInsetY))px 0"),
-        "a title is the painted size and padding: \(item)"
+        "a title uses the shared size and compact horizontal padding: \(item)"
     )
     expect(cssRule("window.sensorium menubar > item:first-child", in: css).contains("font-weight: bold"), "the app menu's title is bold")
     expect(

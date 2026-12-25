@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import Foundation
 import Network
@@ -91,7 +92,7 @@ func runHostConnectionAndPairingTests() async {
             "showing a pairing code must leave the connected machine on screen -- got \"\(presentation.headline)\""
         )
         expect(
-            presentation.eyebrow == "CONNECTED",
+            presentation.eyebrow == "SHARING PRIVATE DESKTOP",
             "showing a pairing code must not return the eyebrow to a waiting state -- got \"\(presentation.eyebrow)\""
         )
         expect(
@@ -152,10 +153,10 @@ func runHostConnectionAndPairingTests() async {
         let reveal = button("revealButton", in: controller)
         expect(!hide.isHidden, "a code on screen is a code the operator can take back off it")
         expect(reveal.isHidden, "the code itself replaces the button that asked for it")
-        expect(hide.title == "Hide code", "the control says what it does -- got \"\(hide.title)\"")
+        expect(hide.title == "Hide Code", "the control says what it does -- got \"\(hide.title)\"")
 
         hide.performClick(nil)
-        expect(hidden, "tapping Hide code must call onHidePairingCode")
+        expect(hidden, "tapping Hide Code must call onHidePairingCode")
 
         store.hidePairingCode()
         controller.update(store.status)
@@ -166,7 +167,7 @@ func runHostConnectionAndPairingTests() async {
             "hiding the code must leave the connected machine, and its Stop control, exactly where they were"
         )
 
-        print("PASS: the pairing code section has its own Hide code control, and hiding it leaves the connection alone")
+        print("PASS: the pairing code section has its own Hide Code control, and hiding it leaves the connection alone")
     }
 
     do {
@@ -195,7 +196,7 @@ func runHostConnectionAndPairingTests() async {
 
         expect(presentation.pairingCode == nil, "an approved pairing takes its code off the screen")
         expect(
-            presentation.headline == "Waiting for \(peerName) to finish pairing",
+            presentation.headline == "Waiting for \(peerName) to finish pairing.",
             "the approval itself is what the window now reports -- got \"\(presentation.headline)\""
         )
 
@@ -315,3 +316,4 @@ func runHostConnectionAndPairingTests() async {
         print("PASS: the menu bar offers a working Stop while a pairing code is shown")
     }
 }
+#endif

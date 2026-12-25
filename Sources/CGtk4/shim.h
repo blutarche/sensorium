@@ -23,6 +23,36 @@ static inline GtkWindow *sensorium_gtk_window(gpointer object) {
     return GTK_WINDOW(object);
 }
 
+static inline GApplication *sensorium_g_application(gpointer object) {
+    return G_APPLICATION(object);
+}
+
+// Another instance may take the application's bus name over, and one started
+// with `replace` does, so a new version can start while the old one runs.
+static inline GtkApplication *sensorium_gtk_application_with_command_line(const char *id, gboolean replace) {
+    GApplicationFlags flags = G_APPLICATION_HANDLES_COMMAND_LINE | G_APPLICATION_ALLOW_REPLACEMENT;
+    if (replace) {
+        flags |= G_APPLICATION_REPLACE;
+    }
+    return gtk_application_new(id, flags);
+}
+
+// Asks for the application's bus name again after an instance that took it
+// over has gone. GApplication has no call of its own for this. The request
+// queues until the name is free, and lets a later instance take it over.
+static inline void sensorium_g_application_reclaim_name(GApplication *app) {
+    GDBusConnection *connection = g_application_get_dbus_connection(app);
+    const char *id = g_application_get_application_id(app);
+    if (connection == NULL || id == NULL) {
+        return;
+    }
+    g_bus_own_name_on_connection(connection, id, G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT, NULL, NULL, NULL, NULL);
+}
+
+static inline void sensorium_g_application_add_switch(GApplication *app, const char *name, const char *description) {
+    g_application_add_main_option(app, name, 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, description, NULL);
+}
+
 static inline GtkBox *sensorium_gtk_box(gpointer object) {
     return GTK_BOX(object);
 }
@@ -212,6 +242,15 @@ static inline void sensorium_prefer_dark_theme(void) {
     GtkSettings *settings = gtk_settings_get_default();
     if (settings != NULL) {
         g_object_set(settings, "gtk-application-prefer-dark-theme", TRUE, NULL);
+    }
+}
+
+// The toolkit's own light or dark preference, so the widgets a window does not
+// restyle -- scrollbars, the text caret -- match the appearance it draws in.
+static inline void sensorium_set_prefer_dark_theme(int dark) {
+    GtkSettings *settings = gtk_settings_get_default();
+    if (settings != NULL) {
+        g_object_set(settings, "gtk-application-prefer-dark-theme", dark ? TRUE : FALSE, NULL);
     }
 }
 

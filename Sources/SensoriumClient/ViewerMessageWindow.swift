@@ -1,5 +1,6 @@
 #if canImport(AppKit)
 import AppKit
+import SensoriumCore
 
 /// Which of this window's buttons ended it, so a caller offering more than
 /// one can act on the one actually tapped instead of only ever dismissing.
@@ -53,20 +54,20 @@ public final class ViewerMessageWindowController: NSObject, NSWindowDelegate {
         super.init()
 
         window.title = "Sensorium"
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = nil
         window.backgroundColor = ViewerDesign.chromeBg.nsColor
         window.isReleasedWhenClosed = false
         window.delegate = self
 
         let content = NSView()
         content.wantsLayer = true
-        content.layer?.backgroundColor = ViewerDesign.chromeBg.cgColor
+        content.layer?.setAppearanceColor(ViewerDesign.chromeBg.nsColor, for: "backgroundColor")
 
         let eyebrowLabel = NSTextField(labelWithAttributedString: NSAttributedString(
             string: eyebrow,
             attributes: [
                 .font: ViewerDesign.font(mono: true, size: 12, weight: .medium),
-                .foregroundColor: ViewerDesign.muted2.nsColor,
+                .foregroundColor: ViewerDesign.warn.nsColor,
                 .kern: ViewerDesign.kern(ViewerDesign.Tracking.widest, size: 12)
             ]
         ))
@@ -93,11 +94,9 @@ public final class ViewerMessageWindowController: NSObject, NSWindowDelegate {
             button.wantsLayer = true
             button.layer?.cornerRadius = ViewerDesign.Radius.base
             if actionIsPrimary {
-                button.layer?.backgroundColor = ViewerDesign.accent.cgColor
+                button.layer?.setAppearanceColor(ViewerDesign.accent.nsColor, for: "backgroundColor")
             } else {
-                button.layer?.backgroundColor = ViewerDesign.bg4.cgColor
-                button.layer?.borderWidth = 1
-                button.layer?.borderColor = ViewerDesign.line.cgColor
+                Self.outline(button)
             }
             button.attributedTitle = NSAttributedString(
                 string: actionTitle,
@@ -123,9 +122,7 @@ public final class ViewerMessageWindowController: NSObject, NSWindowDelegate {
             button.isBordered = false
             button.wantsLayer = true
             button.layer?.cornerRadius = ViewerDesign.Radius.base
-            button.layer?.backgroundColor = ViewerDesign.bg4.cgColor
-            button.layer?.borderWidth = 1
-            button.layer?.borderColor = ViewerDesign.line.cgColor
+            Self.outline(button)
             button.attributedTitle = NSAttributedString(
                 string: secondaryActionTitle,
                 attributes: [
@@ -146,11 +143,9 @@ public final class ViewerMessageWindowController: NSObject, NSWindowDelegate {
         dismissButton.wantsLayer = true
         dismissButton.layer?.cornerRadius = ViewerDesign.Radius.base
         if actionButton != nil && actionIsPrimary {
-            dismissButton.layer?.backgroundColor = ViewerDesign.bg4.cgColor
-            dismissButton.layer?.borderWidth = 1
-            dismissButton.layer?.borderColor = ViewerDesign.line.cgColor
+            Self.outline(dismissButton)
         } else {
-            dismissButton.layer?.backgroundColor = ViewerDesign.accent.cgColor
+            dismissButton.layer?.setAppearanceColor(ViewerDesign.accent.nsColor, for: "backgroundColor")
         }
         dismissButton.attributedTitle = NSAttributedString(
             string: dismissTitle,
@@ -158,7 +153,7 @@ public final class ViewerMessageWindowController: NSObject, NSWindowDelegate {
                 .font: ViewerDesign.font(mono: false, size: 13, weight: .medium),
                 // `.ink`, the same off-white a secondary `ViewerActionButton`
                 // uses (see ClientCanvasWindowController.swift): `.muted2`
-                // here read as a disabled label on this button's `.bg4` fill.
+                // here read as a disabled label on an outlined button.
                 .foregroundColor: (actionButton != nil && actionIsPrimary ? ViewerDesign.ink : ViewerDesign.chromeBg).nsColor
             ]
         )
@@ -258,6 +253,15 @@ public final class ViewerMessageWindowController: NSObject, NSWindowDelegate {
     }
 
     private static let windowWidth: CGFloat = 460
+
+    /// A secondary button is an outline on the window's own surface, the same
+    /// treatment as the secondary buttons in the pairing form; a fill the
+    /// colour of the border would read as a second primary.
+    private static func outline(_ button: NSButton) {
+        button.layer?.setAppearanceColor(ViewerDesign.chromeBg2.nsColor, for: "backgroundColor")
+        button.layer?.borderWidth = 1
+        button.layer?.setAppearanceColor(ViewerDesign.line.nsColor, for: "borderColor")
+    }
 
     private static func label(_ text: String, font: NSFont, color: ViewerColor) -> NSTextField {
         let label = NSTextField(labelWithString: text)

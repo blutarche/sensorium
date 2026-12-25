@@ -135,13 +135,17 @@ public struct ShortcutStripGlyph: Equatable, Sendable {
 
     /// Unpinned is an outline; pinned is filled, as `pin` and `pin.fill` are.
     public static func pin(filled: Bool) -> ShortcutStripGlyph {
-        let left = [
-            Point(4.5, 1.2), Point(7, 3.9), Point(6.95, 7.2), Point(5.5, 8.2),
-            Point(4.4, 9.2), Point(3.8, 10.3), Point(3.55, 11.7)
+        let body = [
+            Point(4.15, 1.8), Point(13.55, 1.8), Point(13.55, 2.7),
+            Point(11.34, 3.7), Point(10.88, 3.9), Point(10.88, 7.2),
+            Point(11.92, 7.7), Point(12.97, 8.5), Point(13.78, 9.5),
+            Point(14.24, 10.6), Point(14.36, 11.7), Point(3.34, 11.7),
+            Point(3.46, 10.6), Point(3.92, 9.5), Point(4.73, 8.5),
+            Point(5.78, 7.7), Point(6.82, 7.2), Point(6.82, 3.9),
+            Point(6.36, 3.7), Point(4.15, 2.7)
         ]
-        let right = left.map { Point(17.7 - $0.x, $0.y) }
         return ShortcutStripGlyph(lineWidth: 1.3, shapes: [
-            .path(left.reversed() + right, closed: true, filled: filled),
+            .path(body, closed: true, filled: filled),
             .path([Point(8.85, 11.7), Point(8.85, 16.75)], closed: false, filled: false)
         ])
     }
@@ -160,10 +164,14 @@ extension ShortcutStripAction {
         }
         switch self {
         case .missionControl:
-            return ShortcutStripGlyph(lineWidth: 1, shapes: [
-                frame(2.08, 4.7, 6.42, 3.81, radius: 0.65),
-                frame(3.25, 10.58, 5.51, 3.12, radius: 0.65),
-                frame(11.06, 5.51, 4.82, 7.5, radius: 0.65)
+            // Wide and short, so at the symbol's own size its ink is two thirds
+            // of its neighbours' height. Drawn 1.1 times larger, with its ink
+            // where the larger symbol's is: any more and it would reach the
+            // square's edge.
+            return ShortcutStripGlyph(lineWidth: 1.1, shapes: [
+                frame(1.09, 4.25, 7.06, 4.19, radius: 0.72),
+                frame(2.38, 10.72, 6.06, 3.43, radius: 0.72),
+                frame(10.97, 5.14, 5.3, 8.25, radius: 0.72)
             ])
         case .applicationWindows:
             return ShortcutStripGlyph(lineWidth: 1.25, shapes: [
@@ -213,9 +221,9 @@ extension ShortcutStripAction {
                 line(Point(10.33, 9.68), Point(12, 11.35), Point(10.33, 13.02))
             ])
         case .lockScreen:
-            return ShortcutStripGlyph(lineWidth: 1.75, shapes: [
-                .arch(center: Point(8.85, 5.4), radius: 3.95, legLength: 1.5),
-                block(2.45, 6.9, 12.7, 10.5, radius: 2.6)
+            return ShortcutStripGlyph(lineWidth: 1.7, shapes: [
+                .arch(center: Point(8.85, 5.45), radius: 3.95, legLength: 1.5),
+                frame(3.3, 7.75, 11.0, 8.8, radius: 1.75)
             ])
         case .quitApp:
             return ShortcutStripGlyph(lineWidth: 1.35, shapes: [

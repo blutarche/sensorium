@@ -42,10 +42,10 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
     /// Stop the attempt currently out. Fired by a row's own Cancel, and by
     /// clicking a different machine while one is still dialling.
     public var onCancelConnecting: (() -> Void)?
-    /// A row's own "\u{2026}" menu offered "Connect with a virtual display"
+    /// A row's own "\u{2026}" menu offered "Connect to a Private Desktop"
     /// -- nothing here is automatic beyond that: the one explicit way a
     /// failed host-screen attempt this machine's own "Start with"
-    /// preference started switches to a virtual display and tries again.
+    /// preference started switches to a private desktop and tries again.
     /// Offered only while `YourMachinesRow.offersConnectAsVirtualDisplayFallback`
     /// is true for the clicked row.
     public var onConnectAsVirtualDisplayFallback: ((Data) -> Void)?
@@ -91,7 +91,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
 
     // MARK: Code step
 
-    private let addressField = ViewerFormControls.textField(mono: true, size: 14)
+    private let addressField = ViewerFormControls.textField(mono: false, size: 14)
     private let codeField = ViewerFormControls.textField(mono: true, size: 20)
     private let nameField = ViewerFormControls.textField(mono: false, size: 14)
     private let addressHint = ViewerFormControls.hintLabel(width: YourMachinesWindowController.contentWidth)
@@ -117,6 +117,10 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         "", font: ViewerDesign.font(mono: false, size: 12),
         color: ViewerDesign.muted, width: YourMachinesWindowController.contentWidth
     )
+    /// Holds the headline and the detail as one message, so the detail sits
+    /// right under its headline instead of a whole section's gap below it.
+    /// Hidden while both are empty, so an empty message adds no gap.
+    private var messageGroup: NSStackView?
     /// The saved machine a "Pair again" is for, or `nil` when this is a machine being
     /// added. A machine that answers with a new key is the same machine to the person
     /// who started this, so its old record is replaced rather than left
@@ -138,9 +142,11 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
     private static let windowWidth: CGFloat = 460
     private static let contentWidth = windowWidth - ViewerDesign.Space.xl * 2
 
+    private static let tailscaleDownloadURL = URL(string: "https://tailscale.com/download")!
+
     private static let addressHintText = "Tailscale address, or a name like mini.local."
     private static let codeHintText =
-        "Shown by Sensorium Host on that machine under Show pairing code."
+        "The six digits Sensorium Host shows on that machine."
 
     public init(
         store: any SavedHostStoring,
@@ -169,18 +175,18 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         window.title = "Sensorium"
         // Dark whatever this machine is set to, so the field editor, the caret
         // and the selection match the palette instead of the machine.
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = nil
         window.backgroundColor = ViewerDesign.chromeBg.nsColor
         window.isReleasedWhenClosed = false
         window.delegate = self
 
-        addressField.placeholderAttributedString = ViewerFormControls.placeholder("mini.local", mono: true, size: 14)
+        addressField.placeholderAttributedString = ViewerFormControls.placeholder("mini.local", mono: false, size: 14)
         addressField.delegate = self
         // Grouped exactly as the other machine shows it, because the field takes
         // the code either way and the placeholder is where that is learned.
         codeField.placeholderAttributedString = ViewerFormControls.placeholder("000 000", mono: true, size: 20)
         codeField.delegate = self
-        nameField.placeholderAttributedString = ViewerFormControls.placeholder("Studio", mono: false, size: 14)
+        nameField.placeholderAttributedString = ViewerFormControls.placeholder("Uses its address", mono: false, size: 14)
         nameField.delegate = self
         pairButton.target = self
         pairButton.action = #selector(submit)
@@ -228,6 +234,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
     /// The one line about updates, or none.
     public func setUpdateLine(_ line: ViewerUpdateLine?) {
         updateLabel.stringValue = line?.text ?? ""
+        updateLabel.textColor = (line?.isFailure == true ? ViewerDesign.warn : ViewerDesign.muted).nsColor
         restartNowButton.isHidden = line?.offersRestartNow != true
         updateLabel.preferredMaxLayoutWidth = restartNowButton.isHidden
             ? Self.contentWidth
@@ -371,7 +378,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
     private func buildFrame() {
         let content = NSView()
         content.wantsLayer = true
-        content.layer?.backgroundColor = ViewerDesign.chromeBg.cgColor
+        content.layer?.setAppearanceColor(ViewerDesign.chromeBg.nsColor, for: "backgroundColor")
 
         root.orientation = .vertical
         root.alignment = .leading
@@ -461,6 +468,17 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         )
     }
 
+    /// What is empty, in the ink a heading has but at the size of the line
+    /// that follows it, so the pair reads as one block under the step's own heading.
+    private func emptyHeading(_ text: String) -> NSTextField {
+        ViewerFormControls.label(
+            text,
+            font: ViewerDesign.font(mono: false, size: 13, weight: .medium),
+            color: ViewerDesign.ink,
+            width: Self.contentWidth
+        )
+    }
+
     private func sentence(_ text: String, color: ViewerColor = ViewerDesign.muted) -> NSTextField {
         ViewerFormControls.label(
             text,
@@ -477,7 +495,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         let dot = NSView()
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.wantsLayer = true
-        dot.layer?.backgroundColor = ViewerDesign.warn.cgColor
+        dot.layer?.setAppearanceColor(ViewerDesign.warn.nsColor, for: "backgroundColor")
         dot.layer?.cornerRadius = 3
         NSLayoutConstraint.activate([
             dot.widthAnchor.constraint(equalToConstant: 6),
@@ -504,6 +522,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
 
         var views: [NSView] = [heading(YourMachinesWindowModel.heading)]
         if model.isEmpty {
+            views.append(emptyHeading(YourMachinesWindowModel.emptyHeading))
             views.append(sentence(YourMachinesWindowModel.emptySentence))
             // With nothing paired, adding a machine is the only thing this window
             // does, so it is also what Return means.
@@ -551,7 +570,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
             // The same title `ViewerSessionAction.connectAsVirtualDisplay`
             // already carries for the live session panel's own button --
             // one action, reached from whichever ending is on screen.
-            actions.append(("Connect with a Virtual Display", #selector(connectAsVirtualDisplayFromRow(_:))))
+            actions.append(("Connect to a Private Desktop", #selector(connectAsVirtualDisplayFromRow(_:))))
         }
         for (title, action) in actions {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -648,13 +667,13 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         ViewerFormControls.style(renameButton, title: YourMachinesWindowModel.renameConfirmTitle, isPrimary: true, isEnabled: true)
         renameButton.keyEquivalent = "\r"
         ViewerFormControls.style(renameCancelButton, title: YourMachinesWindowModel.renameCancelTitle, isPrimary: false, isEnabled: true)
-        let buttonRow = NSStackView(views: [renameButton, renameCancelButton])
+        let buttonRow = NSStackView(views: [renameCancelButton, renameButton])
         buttonRow.orientation = .horizontal
         buttonRow.alignment = .centerY
         buttonRow.spacing = ViewerDesign.Space.md
 
         let stack = column(
-            [heading(YourMachinesWindowModel.renameHeading), field, hint, buttonRow],
+            [heading(YourMachinesWindowModel.renameHeading(for: currentRenameName)), field, hint, buttonRow],
             spacing: ViewerDesign.Space.md
         )
         for view in stack.arrangedSubviews where view !== buttonRow {
@@ -662,6 +681,12 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         }
         field.heightAnchor.constraint(equalToConstant: 32).isActive = true
         return stack
+    }
+
+    /// The name the row being renamed shows now.
+    private var currentRenameName: String {
+        guard case let .rename(key) = step else { return "" }
+        return store.load(hostPublicKey: key)?.displayName ?? ""
     }
 
     /// The name an empty field would fall back to, shown as its placeholder.
@@ -717,39 +742,52 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         // Sensorium Host -- there is no way to tell those apart without a port
         // probe this app does not do, and an implied filter it cannot back up
         // is worse than an honest, unfiltered list.
-        var views: [NSView] = [
-            heading("Add a Machine"),
-            sentence(
+        var views: [NSView] = [heading("Add a machine")]
+        // Said only where a list is coming or shown. Over an error or an empty
+        // tailnet it would promise machines the next line says are not there.
+        switch pickerState {
+        case .loading, .devices:
+            views.append(sentence(
                 "Every other machine on your tailnet appears here, whether or not Sensorium Host is running on it."
-            )
-        ]
+            ))
+        case .unreachable, .noOtherDevices:
+            break
+        }
 
         switch pickerState {
         case .loading:
             views.append(loadingSentence("Looking for machines on your tailnet\u{2026}"))
         case let .unreachable(reason):
             views.append(sentence(reason, color: ViewerDesign.bad))
-            // An "Open Tailscale" button beside Look Again, but only when
-            // Tailscale is actually installed and only for a tailscaled that
-            // could not be asked: an empty tailnet is answered fine and is not
-            // a reason to suggest opening another app.
+            // An "Open Tailscale" button above Look Again, as the sentence
+            // reads, but only when Tailscale is actually installed and only
+            // for a tailscaled that could not be asked: an empty tailnet is
+            // answered fine and is not a reason to suggest opening another app.
             if let appURL = tailscaleAppURLLookup() {
                 tailscaleActionURL = appURL
                 let open = ViewerFormControls.linkButton("Open Tailscale", symbol: "arrow.up.forward.app")
                 open.target = self
                 open.action = #selector(openTailscale)
-                let button = ViewerFormControls.linkButton("Look Again", symbol: "arrow.clockwise")
-                button.target = self
-                button.action = #selector(lookAgain)
-                views.append(leadingRow([button, open]))
+                views.append(leadingRow([open]))
+                views.append(lookAgainLink())
+            } else if pickerState.isTailscaleNotInstalled {
+                // Nothing on this machine to open, so the way on is the page
+                // Tailscale publishes, the same one the host's setup offers.
+                tailscaleActionURL = Self.tailscaleDownloadURL
+                let download = ViewerFormControls.linkButton("Download Tailscale", symbol: "arrow.down.circle")
+                download.target = self
+                download.action = #selector(openTailscale)
+                views.append(leadingRow([download]))
+                views.append(lookAgainLink())
             } else {
                 tailscaleActionURL = nil
                 views.append(lookAgainLink())
             }
         case .noOtherDevices:
+            views.append(emptyHeading("Nothing else is on your tailnet yet."))
             views.append(sentence(
-                "Nothing else is on your tailnet yet. Sign in to Tailscale on the machine you want to work "
-                    + "on, then choose Look Again."
+                "Sign in to Tailscale on the machine you want to work on, then choose "
+                    + "\(ViewerCopyWrapping.control("Look Again"))."
             ))
             views.append(lookAgainLink())
         case let .devices(rows):
@@ -849,21 +887,25 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         addressHint.stringValue = Self.addressHintText
         codeHint.stringValue = Self.codeHintText
         nameHint.isHidden = true
-        // The default hint is the tallest text this field ever shows -- fixing
-        // its height here keeps the code field, name field and Pair button in
-        // place whether the hint changes length within itself or is replaced
-        // by a shorter error.
+        // Reserve every validation message as well as the hint, so no error
+        // is clipped and the fields below it stay in place.
         addressHintReservedHeight?.isActive = false
+        let messages = [Self.addressHintText] + ViewerPairingForm.possibleMessages(for: .address)
+        let reservedHeight = messages.map { message in
+            addressHint.stringValue = message
+            return addressHint.intrinsicContentSize.height
+        }.max() ?? 0
+        addressHint.stringValue = Self.addressHintText
         let reserved = addressHint.heightAnchor.constraint(
-            equalToConstant: addressHint.intrinsicContentSize.height
+            equalToConstant: reservedHeight
         )
         reserved.isActive = true
         addressHintReservedHeight = reserved
 
         var views: [NSView] = [
             heading(
-                device.map { "Type the Code Shown on \($0.label)" }
-                    ?? "Type the Code Shown on That Machine"
+                device.map { "Type the code shown on \(ViewerCopyWrapping.name($0.label))." }
+                    ?? "Type the machine\u{2019}s address and code."
             )
         ]
         if isPairingAgain {
@@ -871,15 +913,19 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         }
         if device == nil {
             views.append(fieldGroup(
-                label: "The address of the machine you want to add",
+                label: "Address",
                 field: addressField,
                 hint: addressHint,
                 fieldHeight: 32
             ))
         }
-        views.append(fieldGroup(label: nil, field: codeField, hint: codeHint, fieldHeight: 44))
-        views.append(messageHeadline)
-        views.append(messageDetail)
+        views.append(fieldGroup(label: "Pairing code", field: codeField, hint: codeHint, fieldHeight: 44))
+        let message = column([messageHeadline, messageDetail], spacing: ViewerDesign.Space.xxs)
+        for line in message.arrangedSubviews {
+            line.widthAnchor.constraint(equalTo: message.widthAnchor).isActive = true
+        }
+        messageGroup = message
+        views.append(message)
         views.append(fieldGroup(
             label: "Name (optional)",
             field: nameField,
@@ -890,7 +936,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         let back = ViewerFormControls.linkButton("Back", symbol: "chevron.left")
         back.target = self
         back.action = #selector(backFromCode)
-        let buttonRow = NSStackView(views: [pairButton, back])
+        let buttonRow = NSStackView(views: [back, pairButton])
         buttonRow.orientation = .horizontal
         buttonRow.alignment = .centerY
         buttonRow.spacing = ViewerDesign.Space.md
@@ -900,15 +946,20 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         for view in stack.arrangedSubviews where view !== buttonRow {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        messageHeadline.isHidden = messageHeadline.stringValue.isEmpty
-        messageDetail.isHidden = messageDetail.stringValue.isEmpty
+        updateMessageVisibility()
         refresh()
         return stack
     }
 
+    private func updateMessageVisibility() {
+        messageHeadline.isHidden = messageHeadline.stringValue.isEmpty
+        messageDetail.isHidden = messageDetail.stringValue.isEmpty
+        messageGroup?.isHidden = messageHeadline.isHidden && messageDetail.isHidden
+    }
+
     /// A field, its sentence label where it has one, and the hint or error
-    /// that belongs beside it. The code field needs no label: the heading
-    /// above it already says what is being typed.
+    /// that belongs beside it. Every field here is labelled: a placeholder
+    /// goes at the first typed character, and the label is what is left.
     private func fieldGroup(
         label: String?,
         field: NSTextField,
@@ -953,8 +1004,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         messageHeadline.stringValue = headline
         messageHeadline.textColor = (tone == .bad ? ViewerDesign.bad : ViewerDesign.ink).nsColor
         messageDetail.stringValue = detail
-        messageHeadline.isHidden = headline.isEmpty
-        messageDetail.isHidden = detail.isEmpty
+        updateMessageVisibility()
         resizeToFit()
     }
 
@@ -1018,7 +1068,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
 
     public func controlTextDidBeginEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
-        field.layer?.borderColor = ViewerDesign.accent.cgColor
+        field.layer?.setAppearanceColor(ViewerDesign.accent.nsColor, for: "borderColor")
         guard field === codeField,
               let editor = window.fieldEditor(false, for: field) as? NSTextView else { return }
         // A refocused code field is typed into again, so a count-down left over
@@ -1033,7 +1083,7 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
 
     public func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
-        field.layer?.borderColor = ViewerDesign.line.cgColor
+        field.layer?.setAppearanceColor(ViewerDesign.line.nsColor, for: "borderColor")
         guard field === codeField else { return }
         codeErrorsRevealed = true
         refresh()
@@ -1091,9 +1141,10 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
         codeErrorsRevealed = true
         setFieldsEditable(false)
         refresh()
+        let heldName = ViewerCopyWrapping.name(submission.displayName)
         showMessage(
-            headline: "Asking \(submission.displayName) to accept this machine\u{2026}",
-            detail: "This takes a moment. Leave the code on \(submission.displayName)\u{2019}s screen "
+            headline: "Asking \(heldName) to accept this machine\u{2026}",
+            detail: "This takes a moment. Leave the code on \(heldName)\u{2019}s screen "
                 + "until this finishes.",
             tone: .info
         )
@@ -1128,9 +1179,17 @@ public final class YourMachinesWindowController: NSObject, ViewerLaunchWindow, N
                 )
                 self.refresh()
                 self.showMessage(headline: copy.headline, detail: copy.detail, tone: .bad)
-                self.window.makeFirstResponder(self.field(for: copy.focus))
+                self.focus(self.field(for: copy.focus))
             }
         }
+    }
+
+    /// Focusing a field selects everything in it; a person correcting a code
+    /// or an address edits it where it ends, so the caret goes there instead.
+    private func focus(_ field: NSTextField) {
+        window.makeFirstResponder(field)
+        guard let editor = field.currentEditor() else { return }
+        editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
     }
 
     private func field(for field: ViewerPairingField) -> NSTextField {
@@ -1171,9 +1230,9 @@ final class SavedMachineRowButton: NSButton {
         // title underneath whatever is added as a subview.
         title = ""
         wantsLayer = true
-        layer?.backgroundColor = ViewerDesign.chromeBg2.cgColor
+        layer?.setAppearanceColor(ViewerDesign.chromeBg2.nsColor, for: "backgroundColor")
         layer?.borderWidth = 1
-        layer?.borderColor = (isSelected ? ViewerDesign.accent : ViewerDesign.chromeBorder2).cgColor
+        layer?.setAppearanceColor((isSelected ? ViewerDesign.accent : ViewerDesign.chromeBorder2).nsColor, for: "borderColor")
         layer?.cornerRadius = ViewerDesign.Radius.base
 
         let name = NSTextField(labelWithString: row.name)
@@ -1189,17 +1248,13 @@ final class SavedMachineRowButton: NSButton {
         detail.maximumNumberOfLines = 0
         detail.translatesAutoresizingMaskIntoConstraints = false
 
-        let detailRow: NSView
-        if let kind = row.dot {
-            let detailStack = NSStackView(views: [SavedMachineRowButton.dot(for: kind), detail])
-            detailStack.orientation = .horizontal
-            detailStack.alignment = .centerY
-            detailStack.spacing = ViewerDesign.Space.xxs
-            detailStack.translatesAutoresizingMaskIntoConstraints = false
-            detailRow = detailStack
-        } else {
-            detailRow = detail
-        }
+        let detailRow = NSStackView(views: [SavedMachineRowButton.dotSlot(for: row.dot, lineOf: detail), detail])
+        detailRow.orientation = .horizontal
+        // Top-aligned, with the dot centred in a slot one line tall, so the dot
+        // stays beside the first line when a long address wraps.
+        detailRow.alignment = .top
+        detailRow.spacing = ViewerDesign.Space.xxs
+        detailRow.translatesAutoresizingMaskIntoConstraints = false
 
         let text = NSStackView(views: row.detail.isEmpty ? [name] : [name, detailRow])
         text.orientation = .vertical
@@ -1210,7 +1265,6 @@ final class SavedMachineRowButton: NSButton {
 
         ViewerFormControls.style(cancelButton, title: "Cancel", isPrimary: false, isEnabled: true)
         cancelButton.isBordered = false
-        cancelButton.wantsLayer = true
         cancelButton.layer?.cornerRadius = ViewerDesign.Radius.base
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
         cancelButton.isHidden = !row.offersCancel
@@ -1222,7 +1276,10 @@ final class SavedMachineRowButton: NSButton {
             string: "\u{2026}",
             attributes: [
                 .font: ViewerDesign.font(mono: false, size: 16, weight: .medium),
-                .foregroundColor: ViewerDesign.muted.nsColor
+                .foregroundColor: ViewerDesign.muted.nsColor,
+                // The ellipsis sits on the baseline, so its dots land below
+                // the middle of the line the button centres.
+                .baselineOffset: 8.5
             ]
         )
         let moreLabel = "More actions for \(row.name)"
@@ -1230,12 +1287,20 @@ final class SavedMachineRowButton: NSButton {
         moreButton.setAccessibilityLabel(moreLabel)
         addSubview(moreButton)
 
+        // Cancel claims its width only while it is on the row; hidden, the text
+        // runs up to the more button.
+        if row.offersCancel {
+            text.trailingAnchor.constraint(
+                lessThanOrEqualTo: cancelButton.leadingAnchor, constant: -ViewerDesign.Space.xs
+            ).isActive = true
+        }
+
         let inset = ViewerDesign.Space.md
         NSLayoutConstraint.activate([
             text.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             text.topAnchor.constraint(equalTo: topAnchor, constant: ViewerDesign.Space.sm),
             text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -ViewerDesign.Space.sm),
-            text.trailingAnchor.constraint(lessThanOrEqualTo: cancelButton.leadingAnchor, constant: -ViewerDesign.Space.xs),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: moreButton.leadingAnchor, constant: -ViewerDesign.Space.xs),
 
             cancelButton.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -ViewerDesign.Space.xs),
             cancelButton.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -1254,12 +1319,32 @@ final class SavedMachineRowButton: NSButton {
         fatalError("init(coder:) is not used")
     }
 
-    /// The dot beside a row's address. Online and offline hold still; only
+    /// The dot in a slot as tall as one line of `label`, centred in it, so the
+    /// stack that holds both can top-align them and the dot sits beside the
+    /// label's first line however many lines the label wraps to.
+    static func dotSlot(for kind: YourMachinesRow.RowDot?, lineOf label: NSTextField) -> NSView {
+        let line = NSTextField(labelWithString: "x")
+        line.font = label.font
+        let dot = dot(for: kind)
+        let slot = NSView()
+        slot.translatesAutoresizingMaskIntoConstraints = false
+        slot.addSubview(dot)
+        NSLayoutConstraint.activate([
+            slot.widthAnchor.constraint(equalToConstant: 6),
+            slot.heightAnchor.constraint(equalToConstant: ceil(line.intrinsicContentSize.height)),
+            dot.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
+            dot.centerYAnchor.constraint(equalTo: slot.centerYAnchor)
+        ])
+        return slot
+    }
+
+    /// The dot beside a row's address. Online and offline hold still, and no
+    /// kind at all -- a machine nothing is known about -- is a muted one; only
     /// `.activity` pulses, standing in for the words a connecting or
     /// stopping row's detail line no longer carries alone. Held static
     /// under Reduce Motion, since a pulse conveys nothing a person who has
     /// asked for less motion needs the animation itself to receive.
-    static func dot(for kind: YourMachinesRow.RowDot) -> NSView {
+    static func dot(for kind: YourMachinesRow.RowDot?) -> NSView {
         let dot = NSView()
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.wantsLayer = true
@@ -1268,8 +1353,9 @@ final class SavedMachineRowButton: NSButton {
         case .online: color = ViewerDesign.ok
         case .offline: color = ViewerDesign.bad
         case .activity: color = ViewerDesign.warn
+        case .none: color = ViewerDesign.muted2
         }
-        dot.layer?.backgroundColor = color.cgColor
+        dot.layer?.setAppearanceColor(color.nsColor, for: "backgroundColor")
         dot.layer?.cornerRadius = 3
         NSLayoutConstraint.activate([
             dot.widthAnchor.constraint(equalToConstant: 6),

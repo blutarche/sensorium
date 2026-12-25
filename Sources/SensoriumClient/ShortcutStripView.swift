@@ -38,8 +38,8 @@ public final class ShortcutStripView: NSView {
     private let clusterRow = NSStackView()
     private let confirmRow = NSStackView()
     private let question = NSTextField(labelWithString: "")
-    private let confirmButton = ShortcutStripButton(title: "")
-    private let cancelButton = ShortcutStripButton(title: "Cancel")
+    private let confirmButton = ShortcutStripButton(title: "", isDefault: true)
+    private let cancelButton = ShortcutStripButton(title: "Cancel", isDefault: false)
     private let handle = ShortcutStripHandle()
     private let pinButton: ShortcutStripIconButton
     private var barTop: NSLayoutConstraint!
@@ -85,12 +85,12 @@ public final class ShortcutStripView: NSView {
         // over the screen it is showing. `NSVisualEffectView` would give a
         // true blur, but this system never uses one -- see `docs/design-system.md`'s
         // "no shadows" rule, which names it alongside `NSShadow`.
-        bar.layer?.backgroundColor = ViewerDesign.chromeBg2.nsColor.withAlphaComponent(0.88).cgColor
+        bar.layer?.setAppearanceColor(ViewerDesign.chromeBg2.nsColor.withAlphaComponent(0.88), for: "backgroundColor")
         addSubview(bar)
 
         separator.translatesAutoresizingMaskIntoConstraints = false
         separator.wantsLayer = true
-        separator.layer?.backgroundColor = ViewerDesign.chromeBorder2.cgColor
+        separator.layer?.setAppearanceColor(ViewerDesign.chromeBorder2.nsColor, for: "backgroundColor")
         bar.addSubview(separator)
 
         hostNameLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -137,13 +137,11 @@ public final class ShortcutStripView: NSView {
         confirmRow.orientation = .horizontal
         confirmRow.alignment = .centerY
         confirmRow.spacing = ViewerDesign.Space.xs
-        confirmRow.setViews([question, confirmButton, cancelButton], in: .leading)
+        confirmRow.setViews([question, cancelButton, confirmButton], in: .leading)
         confirmRow.isHidden = true
         bar.addSubview(confirmRow)
 
-        // Added last, so it stays visible over the bar it summoned: the click
-        // that opens the strip is also the click that closes it.
-        handle.toolTip = "Shortcuts for \(hostName)"
+        handle.toolTip = ShortcutStripTooltipTarget.handle.text(hostName: hostName, isPinned: model.isPinned)
         handle.onPress = { [weak self] in self?.handleClicked() }
         addSubview(handle)
 
@@ -227,6 +225,13 @@ public final class ShortcutStripView: NSView {
         apply()
     }
 
+    var isAvailable: Bool { model.isAvailable }
+
+    func setAvailable(_ available: Bool) {
+        model.setAvailable(available)
+        apply(animated: false)
+    }
+
     /// The pointer left the canvas altogether, or the window stopped being the
     /// key one. Neither produces the motion the strip is otherwise driven by,
     /// so without this a strip left open would stay open (unless pinned, which
@@ -242,7 +247,9 @@ public final class ShortcutStripView: NSView {
     public func pointerMoved(to pointInSuperview: NSPoint?) {
         let now = Self.now()
         let point = pointInSuperview.map { convert($0, from: superview) }
-        let overHandle = model.showsHandle && point.map { handle.frame.contains($0) } == true
+        // The handle's spot counts as the handle even while the open strip has
+        // hidden it, so a pointer resting there is not taken for one that left.
+        let overHandle = model.isHandleVisible && point.map { handle.frame.contains($0) } == true
         let overStrip = isBarOnScreen && point.map { bar.frame.contains($0) } == true
         model.pointerOverHandle(overHandle, now: now)
         model.pointerOverStrip(overStrip, now: now)
@@ -316,7 +323,7 @@ public final class ShortcutStripView: NSView {
 
     private func updatePinAppearance() {
         pinButton.setSymbol(model.isPinned ? "pin.fill" : "pin")
-        let label = model.isPinned ? "Let close" : "Keep open"
+        let label = ShortcutStripTooltipTarget.pin.text(hostName: hostName, isPinned: model.isPinned)
         pinButton.toolTip = label
         pinButton.setAccessibilityLabel(label)
     }
@@ -431,7 +438,7 @@ public final class ShortcutStripView: NSView {
         pill.translatesAutoresizingMaskIntoConstraints = false
         pill.wantsLayer = true
         pill.layer?.cornerRadius = clusterHeight / 2
-        pill.layer?.backgroundColor = ViewerDesign.chromeBg.nsColor.withAlphaComponent(0.55).cgColor
+        pill.layer?.setAppearanceColor(ViewerDesign.bg4.nsColor, for: "backgroundColor")
         let row = NSStackView(views: buttons)
         row.translatesAutoresizingMaskIntoConstraints = false
         row.orientation = .horizontal
@@ -475,9 +482,9 @@ private final class ShortcutStripHandle: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.cornerRadius = ShortcutStripView.handleSize.height / 2
-        layer?.backgroundColor = ViewerDesign.ink.nsColor.withAlphaComponent(0.3).cgColor
+        layer?.setAppearanceColor(ViewerDesign.ink.nsColor.withAlphaComponent(0.3), for: "backgroundColor")
         layer?.borderWidth = 1
-        layer?.borderColor = ViewerDesign.chromeBg.nsColor.withAlphaComponent(0.35).cgColor
+        layer?.setAppearanceColor(ViewerDesign.chromeBg.nsColor.withAlphaComponent(0.35), for: "borderColor")
     }
 
     @available(*, unavailable)
@@ -516,8 +523,13 @@ private final class ShortcutStripHandle: NSView {
 @MainActor
 private final class ShortcutStripButton: NSButton {
     var onPress: (() -> Void)?
+    /// The action that goes ahead, filled with the accent the way the default
+    /// button on every other step is. Still never first responder: Return
+    /// belongs to the far machine, so this is a look and not a key equivalent.
+    private let isDefault: Bool
 
-    init(title: String) {
+    init(title: String, isDefault: Bool) {
+        self.isDefault = isDefault
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         isBordered = false
@@ -526,7 +538,7 @@ private final class ShortcutStripButton: NSButton {
         refusesFirstResponder = true
         wantsLayer = true
         layer?.cornerRadius = ViewerDesign.Radius.base
-        layer?.backgroundColor = ViewerDesign.bg4.cgColor
+        layer?.setAppearanceColor((isDefault ? ViewerDesign.accent : ViewerDesign.bg4).nsColor, for: "backgroundColor")
         target = self
         action = #selector(fire)
         setLabel(title)
@@ -542,8 +554,8 @@ private final class ShortcutStripButton: NSButton {
         attributedTitle = NSAttributedString(
             string: text,
             attributes: [
-                .font: ViewerDesign.font(mono: false, size: 12),
-                .foregroundColor: ViewerDesign.ink.nsColor
+                .font: ViewerDesign.font(mono: false, size: 12, weight: isDefault ? .medium : .regular),
+                .foregroundColor: (isDefault ? ViewerDesign.chromeBg : ViewerDesign.ink).nsColor
             ]
         )
         invalidateIntrinsicContentSize()
@@ -574,9 +586,22 @@ private final class ShortcutStripIconButton: NSButton {
     static let size: CGFloat = ShortcutStripView.clusterHeight
     private static let iconPointSize: CGFloat = ViewerChromeMetrics.Strip.actionIconSize
 
+    /// How far down, in points, a symbol has to move for its ink to sit on the
+    /// button's centre. The circled cross is drawn high in its own frame.
+    private static let opticalOffsets: [String: CGFloat] = ["xmark.circle": 1]
+
+    /// How much larger than the common size a symbol is drawn so its ink reads
+    /// as big as its neighbours'. The three-window glyph is wide and short: at
+    /// the common size it takes the width of its frame and only two thirds of
+    /// the height of the squarer symbols beside it.
+    private static let opticalScales: [String: CGFloat] = ["rectangle.3.group": 1.15]
+
     var onPress: (() -> Void)?
 
     private let icon = NSImageView()
+    private var iconCentreY: NSLayoutConstraint!
+    private var iconWidth: NSLayoutConstraint!
+    private var iconHeight: NSLayoutConstraint!
     private var trackingArea: NSTrackingArea?
     private var isHovering = false {
         didSet { updateBackground() }
@@ -604,15 +629,18 @@ private final class ShortcutStripIconButton: NSButton {
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.contentTintColor = ViewerDesign.ink.nsColor
         addSubview(icon)
+        iconCentreY = icon.centerYAnchor.constraint(equalTo: centerYAnchor)
+        iconWidth = icon.widthAnchor.constraint(equalToConstant: Self.iconPointSize)
+        iconHeight = icon.heightAnchor.constraint(equalToConstant: Self.iconPointSize)
         setSymbol(symbolName)
 
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: Self.size),
             heightAnchor.constraint(equalToConstant: Self.size),
             icon.centerXAnchor.constraint(equalTo: centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: Self.iconPointSize),
-            icon.heightAnchor.constraint(equalToConstant: Self.iconPointSize)
+            iconCentreY,
+            iconWidth,
+            iconHeight
         ])
     }
 
@@ -624,9 +652,13 @@ private final class ShortcutStripIconButton: NSButton {
     /// Swapped when the pin button's own state changes; every other button's
     /// symbol is fixed for its whole life.
     func setSymbol(_ symbolName: String) {
-        let configuration = NSImage.SymbolConfiguration(pointSize: Self.iconPointSize, weight: .medium)
+        let side = Self.iconPointSize * (Self.opticalScales[symbolName] ?? 1)
+        let configuration = NSImage.SymbolConfiguration(pointSize: side, weight: .medium)
         icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration)
+        iconWidth.constant = side
+        iconHeight.constant = side
+        iconCentreY.constant = Self.opticalOffsets[symbolName] ?? 0
     }
 
     override var acceptsFirstResponder: Bool { false }
@@ -658,15 +690,15 @@ private final class ShortcutStripIconButton: NSButton {
     /// it: `super.mouseDown` runs its own tracking loop and does not return
     /// until the button is released.
     override func mouseDown(with event: NSEvent) {
-        layer?.backgroundColor = ViewerDesign.ink.nsColor.withAlphaComponent(0.18).cgColor
+        layer?.setAppearanceColor(ViewerDesign.ink.nsColor.withAlphaComponent(0.18), for: "backgroundColor")
         super.mouseDown(with: event)
         updateBackground()
     }
 
     private func updateBackground() {
-        layer?.backgroundColor = isHovering
-            ? ViewerDesign.ink.nsColor.withAlphaComponent(0.12).cgColor
-            : NSColor.clear.cgColor
+        layer?.setAppearanceColor(isHovering
+            ? ViewerDesign.ink.nsColor.withAlphaComponent(0.12)
+            : NSColor.clear, for: "backgroundColor")
     }
 
     @objc private func fire() {

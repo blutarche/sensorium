@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import CoreGraphics
 import Foundation
@@ -340,7 +341,7 @@ public final class NativeCanvasWorkspace: CanvasWorkspacePresenting {
         // editor and every scroller would follow whatever appearance this
         // machine is set to, which on a light-mode machine means white
         // controls on the palette's near-black surfaces.
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = nil
         // Chrome is the shell's housing and is deliberately a shade below the
         // workspace surfaces the content view draws.
         window.backgroundColor = CanvasDesign.chromeBg.nsColor
@@ -407,13 +408,16 @@ public final class NativeCanvasWorkspace: CanvasWorkspacePresenting {
 
 @MainActor
 final class WorkspaceContentView: NSView, NSTextViewDelegate {
-    /// How to reach the launcher and how to come back. Chrome, not editor
+    /// How to reach the launcher and how to leave it. Chrome, not editor
     /// content: the text view below is editable, and select-all followed by
     /// one keystroke would otherwise erase the only reminder of this
     /// window's keyboard, permanently and with nothing to restore it.
-    private static let keyboardHint = "\u{2318}L focuses the launcher · Esc returns to the editor"
+    private static let keyboardHint = "Command-L focuses the launcher · Escape leaves it"
     /// The margin the whole workspace column stands in.
     private static let inset: CGFloat = 48
+    /// The widest the editor's text runs before it wraps, so the welcome
+    /// sentence reads at a comfortable line length on a wide canvas.
+    private static let textColumnWidth: CGFloat = 640
 
     let editor: NSTextView
     private let launcher: CanvasLauncherView
@@ -466,21 +470,26 @@ final class WorkspaceContentView: NSView, NSTextViewDelegate {
         editor.isRichText = false
         editor.allowsUndo = true
         editor.usesFindBar = true
-        // Typed text is the closest thing this surface has to raw data, which is
-        // what the system reserves the mono face for. 18pt so it stays legible
-        // after the canvas is encoded and scaled down to the viewer's window.
-        editor.font = CanvasDesign.font(.mono, size: 18)
+        // Prose in the body face; the system reserves the mono face for raw
+        // data. 18pt so it stays legible after the canvas is encoded and
+        // scaled down to the viewer's window.
+        editor.font = CanvasDesign.font(.primary, size: 18)
         editor.textColor = CanvasDesign.ink.nsColor
         editor.backgroundColor = CanvasDesign.bg2.nsColor
         editor.textContainerInset = NSSize(width: 0, height: CanvasDesign.Space.md)
         editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainer?.widthTracksTextView = false
+        editor.textContainer?.containerSize = NSSize(
+            width: min(Self.textColumnWidth, innerWidth),
+            height: .greatestFiniteMagnitude
+        )
         editor.insertionPointColor = CanvasDesign.accentHi.nsColor
         editor.selectedTextAttributes = [
             .backgroundColor: CanvasDesign.selection.nsColor,
             .foregroundColor: CanvasDesign.ink.nsColor
         ]
         editor.string = """
-        Your virtual display is ready. Launch an application from the list on the left; its window opens here. Closing the session removes this display.
+        Your private desktop is ready. Launch an application from the list on the left; its window opens here. Closing the session removes this desktop.
         """
         editor.delegate = self
 
@@ -551,3 +560,4 @@ final class WorkspaceContentView: NSView, NSTextViewDelegate {
     }
 
 }
+#endif

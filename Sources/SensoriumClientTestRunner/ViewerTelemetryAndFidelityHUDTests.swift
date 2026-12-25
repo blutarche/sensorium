@@ -121,7 +121,7 @@ private func heldBackSentenceNamesNoStageWithoutACeilingOrAClampedChoice() {
         "the ceiling this sentence would need is what the row already says is absent"
     )
     expect(
-        hudRow(sections, "REQUESTED")?.note
+        hudRow(sections, "REQUESTED")?.note.map(unbound)
             == "Held to 1.50x at 30 fps. Automatic asked for 1.75x, but Studio is streaming a different scale.",
         "with no measured ceiling and no clamped user choice, the sentence names no stage -- "
             + "got \(hudRow(sections, "REQUESTED")?.note ?? "nil")"
@@ -166,7 +166,7 @@ private func heldBackSentenceNamesBothMachinesNumbersWhenTheHostsEchoDisagrees()
             requestedDrawablePixelHeight: 2016,
             streamScalePreference: .automatic,
             decoder: .hardwareAccelerated,
-            hostName: "blut-macminim4"
+            hostName: "render-mini-07"
         ),
         session: nil
     )
@@ -176,9 +176,9 @@ private func heldBackSentenceNamesBothMachinesNumbersWhenTheHostsEchoDisagrees()
             + "\(hudRow(sections, "REQUESTED")?.value ?? "nil")"
     )
     expect(
-        hudRow(sections, "REQUESTED")?.note
+        hudRow(sections, "REQUESTED")?.note.map(unbound)
             == "Held to 1.50x at 30 fps. This machine asked for 1.75x from 3584x2016 px. "
-            + "blut-macminim4 derived 1.50x.",
+            + "render-mini-07 derived 1.50x.",
         "the two machines' own numbers are said, naming no stage, got "
             + "\(hudRow(sections, "REQUESTED")?.note ?? "nil")"
     )
@@ -213,7 +213,7 @@ private func streamSectionNamesTheFramesThisViewerGaveUp() {
 
     let quiet = sections(beforeDecode: 0, beforePresent: 0, grew: false)
     expect(
-        hudRow(quiet, "DROPPED HERE")?.value == "0 before decode, 0 before present",
+        hudRow(quiet, "DROPPED HERE")?.value == "0 / 0",
         "the panel names both places this viewer can give a frame up, got: \(hudRow(quiet, "DROPPED HERE")?.value ?? "nil")"
     )
     expect(
@@ -231,7 +231,7 @@ private func streamSectionNamesTheFramesThisViewerGaveUp() {
 
     let growing = sections(beforeDecode: 12, beforePresent: 3, grew: true)
     expect(
-        hudRow(growing, "DROPPED HERE")?.value == "12 before decode, 3 before present",
+        hudRow(growing, "DROPPED HERE")?.value == "12 / 3",
         "both counts are shown as themselves, got: \(hudRow(growing, "DROPPED HERE")?.value ?? "nil")"
     )
     expect(
@@ -556,17 +556,22 @@ private func fidelitySectionNamesTheFrameRateQualityAndReason() {
         limited.contains { $0.title == "FIDELITY" } && !limited.contains { $0.title == "RESOLUTION" },
         "the section is named for everything it now reports, not for the one thing it used to"
     )
-    // Neither row is a setting a person chose. Both are measured limits, and
-    // the words say so on the row itself rather than leaving the number to be
-    // read as somebody's preference.
+    // Both rows read the same whether or not the host limited them: just the
+    // number. The LIMITED BY row below says that something did and what, so a
+    // limit is said once rather than rephrased in each value.
     expect(
-        hudRow(limited, "FRAME RATE")?.value == "limited to 30 fps",
-        "a frame rate the host was forced down to says it was forced, not just what it is"
+        hudRow(limited, "TARGET FPS")?.value == "30",
+        "a limited frame rate is still just the rate"
     )
     expect(
-        hudRow(limited, "QUALITY")?.value == "limited to 75%",
-        "a quality below full says it was limited rather than reading as a chosen level"
+        hudRow(limited, "QUALITY")?.value == "75%",
+        "a quality below full is still just the percentage"
     )
+    let unlimited = sections(sample(
+        appliedStreamScale: 2.0, appliedFramesPerSecond: 60, qualityScale: 1.0, fidelityLimitReason: nil
+    ))
+    expect(hudRow(unlimited, "QUALITY")?.value == "100%", "a quality at full is the same shape as one below it")
+    expect(hudRow(unlimited, "TARGET FPS")?.value == "60", "so is an unlimited frame rate")
     expect(
         hudRow(limited, "LIMITED BY")?.value == "the link",
         "the reason is said in the panel's own words, not in the wire's token"
@@ -575,14 +580,14 @@ private func fidelitySectionNamesTheFrameRateQualityAndReason() {
     // them together measured it -- and names them the way the rest of the
     // panel already does, where "this machine" is the one the panel is drawn on.
     expect(
-        hudRow(limited, "REQUESTED")?.note
-            == "Held to 1.50x at 30 fps. Automatic asked for 2.00x, which the link cannot carry, "
-                + "by what this machine and Studio measured.",
+        hudRow(limited, "REQUESTED")?.note.map(unbound)
+            == "Held to 1.50x at 30 fps. Automatic asked for 2.00x, "
+                + "which exceeds the link capacity measured by both machines.",
         "the sentence names the frame rate, what cannot keep up, and whose measurement says so"
     )
 
     for (token, words, clause) in [
-        (FidelityLimitReason.encoder, "Studio's encoder", "which Studio's encoder cannot keep up with"),
+        (FidelityLimitReason.encoder, "Studio\u{2019}s encoder", "which Studio\u{2019}s encoder cannot keep up with"),
         (FidelityLimitReason.viewer, "this machine", "which this machine cannot keep up with")
     ] {
         let rows = sections(sample(
@@ -596,7 +601,7 @@ private func fidelitySectionNamesTheFrameRateQualityAndReason() {
             "the \(token) limit reads as \"\(words)\""
         )
         expect(
-            hudRow(rows, "REQUESTED")?.note
+            hudRow(rows, "REQUESTED")?.note.map(unbound)
                 == "Held to 1.50x at 30 fps. Automatic asked for 2.00x, \(clause).",
             "the \(token) limit is named in the sentence too"
         )
@@ -625,7 +630,7 @@ private func fidelitySectionNamesTheFrameRateQualityAndReason() {
         session: nil
     )
     expect(
-        hudRow(anonymousHost, "LIMITED BY")?.value == "the host's encoder",
+        hudRow(anonymousHost, "LIMITED BY")?.value == "the host\u{2019}s encoder",
         "a session that has not learned the other machine's name yet still says whose encoder it is"
     )
 
@@ -654,13 +659,36 @@ private func fidelitySectionNamesTheFrameRateQualityAndReason() {
         fidelityLimitReason: nil
     ))
     expect(
-        hudRow(old, "FRAME RATE")?.value == "\u{2014}"
-            && hudRow(old, "QUALITY")?.value == "\u{2014}"
-            && hudRow(old, "LIMITED BY")?.value == "\u{2014}",
+        hudRow(old, "TARGET FPS")?.value == "\u{2014}" && hudRow(old, "QUALITY")?.value == "\u{2014}",
         "a host that predates the fields reports nothing rather than a fabricated full-quality reading"
     )
+    // Held at a ceiling the host measured, with no reason token: the ceiling is
+    // what holds it, so the row says that rather than reading as nothing under
+    // an applied scale already shown as held.
     expect(
-        hudRow(old, "REQUESTED")?.note
+        hudRow(old, "LIMITED BY")?.value == "Studio\u{2019}s ceiling" && hudRow(old, "LIMITED BY")?.tone == .warn,
+        "a scale held at the host's measured ceiling names that ceiling, got "
+            + "\(String(describing: hudRow(old, "LIMITED BY")?.value))"
+    )
+    // Held with no ceiling and no reason, nothing names the holder, and a row
+    // reading "none" beside a warned scale would say the opposite of the hold.
+    let unexplained = sections(SurfaceTelemetrySample(
+        surfaceID: 0,
+        capture: nil,
+        encode: nil,
+        send: nil,
+        framesPerSecond: 29.8,
+        encoderInputDropped: 0,
+        globalAdmissionDropped: 0,
+        sendQueueDropped: 0,
+        appliedStreamScale: 1.5
+    ))
+    expect(
+        hudRow(unexplained, "APPLIED")?.tone == .warn && hudRow(unexplained, "LIMITED BY") == nil,
+        "a held scale nothing can name leaves no LIMITED BY row at all"
+    )
+    expect(
+        hudRow(old, "REQUESTED")?.note.map(unbound)
             == "Held to 1.50x. Automatic asked for 2.00x, which Studio measured as unsustainable.",
         "the sentence a host with nothing new to say produces is exactly the one it always produced"
     )
@@ -674,13 +702,42 @@ private func fidelitySectionNamesTheFrameRateQualityAndReason() {
         fidelityLimitReason: nil
     ))
     expect(
-        hudRow(healthy, "FRAME RATE")?.value == "60 fps" && hudRow(healthy, "QUALITY")?.value == "100%",
+        hudRow(healthy, "TARGET FPS")?.value == "60" && hudRow(healthy, "QUALITY")?.value == "100%",
         "a session giving nothing up says what it is running at, with no word about being limited"
     )
     expect(
-        hudRow(healthy, "LIMITED BY")?.value == "\u{2014}" && hudRow(healthy, "REQUESTED")?.note == nil,
-        "a host holding nothing back names no reason, and explains nothing it is not doing"
+        hudRow(healthy, "LIMITED BY") == nil && hudRow(healthy, "REQUESTED")?.note == nil,
+        "a host holding nothing back names no reason, so the panel has no LIMITED BY row to leave blank, "
+            + "and explains nothing it is not doing"
     )
+    // A reading that went stale, and a host that never sent a scale, have no
+    // reason to name either: the row is left out rather than shown as a dash.
+    let staleHealthy = SessionHUDPanel.sections(
+        telemetry: SessionHUDSnapshot(
+            surfaceID: 0,
+            availability: .stale(sample(
+                appliedStreamScale: 2.0, appliedFramesPerSecond: 60, qualityScale: 1.0, fidelityLimitReason: nil
+            )),
+            clientMetrics: SessionMetrics(),
+            stream: ClientStreamReading(pixelWidth: 2880, pixelHeight: 1800, bitsPerSecond: 8_000_000),
+            requestedStreamScale: 2.0,
+            streamScalePreference: .automatic,
+            decoder: .hardwareAccelerated,
+            hostName: "Studio"
+        ),
+        session: nil
+    )
+    expect(hudRow(staleHealthy, "LIMITED BY") == nil, "a stale reading with no reason has no LIMITED BY row")
+    let noScale = sections(sample(
+        appliedStreamScale: nil, appliedFramesPerSecond: nil, qualityScale: nil, fidelityLimitReason: nil
+    ))
+    expect(hudRow(noScale, "LIMITED BY") == nil, "a host that sent no scale has no LIMITED BY row")
+    for rows in [healthy, staleHealthy, noScale, old, limited] {
+        expect(
+            !rows.flatMap(\.rows).contains { $0.label == "LIMITED BY" && $0.value == "\u{2014}" },
+            "no LIMITED BY row ever reads as a bare dash"
+        )
+    }
 }
 
 
@@ -716,7 +773,7 @@ private func latencySectionNamesTheHoldThisMachineAdded() {
         "the panel names the hold in the same units as every other stage, got: \(hudRow(holding, "HOLD")?.value ?? "nil")"
     )
     expect(
-        hudRow(holding, "HOLD")?.note == "Added on this machine to steady the motion.",
+        hudRow(holding, "HOLD")?.note.map(unbound) == "Added on this machine to steady the motion.",
         "and says whose latency it is, got: \(hudRow(holding, "HOLD")?.note ?? "nil")"
     )
     let labels = holding.flatMap(\.rows).map(\.label)

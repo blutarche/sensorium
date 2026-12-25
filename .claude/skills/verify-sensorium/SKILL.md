@@ -51,7 +51,7 @@ Then open the PNGs with the Read tool and look at them. `previews/index.txt` nam
 - `host-screen-badge-*` the on-host "being viewed" indicator. `host-screen-presence-prompt-*` the ask-first prompt.
 - `viewer-machines-*`, `viewer-add-*`, `viewer-rename-*`, `viewer-identity-*` the Your Machines window. `viewer-update-*` its update line.
 - `viewer-status-*` session status overlays. `viewer-hud-*` stream HUD. `viewer-shortcuts-*` shortcut strip. `viewer-notice-*` display-menu refusal banners.
-- `host-launcher-*`, `host-workspace-content-*` the private-desktop (session canvas) workspace; the launcher lists this machine's real `/Applications`.
+- `host-launcher-*`, `host-workspace-content-*` the private-desktop (session canvas) workspace; the launcher lists four invented applications.
 
 Files with `-natural`/`-stream1.0x`/`-stream1.5x` are canvas content resampled to stream sizes. Of the viewer's own UI, only `viewer-status-*` has those passes, because it sits over a synthetic frame; the rest has a single pass.
 
@@ -78,7 +78,7 @@ Every smoke points each process at a throwaway home with both `HOME` and `CFFIXE
 
 `Scripts/run-real-local-lock-typing-smoke.sh` also binds 7783 and proves that typing reaches the lock screen: it locks this machine if it is not locked, types five letters (never Return) and compares the password field before and after. It leaves the machine locked, refuses to run (exit 2) unless `SENSORIUM_ALLOW_LOCK=1` is set, needs explicit approval to lock the machine, and has no idle wait. Doctor's `screen locked` blocker does not apply to it. `HOST_APP` can point it at an installed host; its exit trap stops only the instance it started on 7783.
 
-The other four are session-canvas smokes: `video` (port 7782, capture to presented frame), `workspace-input` (7781, typing lands in the canvas workspace), `resize` (7787, viewer-driven stream resolution) and `focus-release` (7788, no key left held after a session). Each creates a virtual display. A host stopped mid-session can leave that display behind until logout, so let each script end on its own and never interrupt it. Before running any smoke, confirm `Scripts/assert-smoke-isolated.sh <smoke>` exits 0.
+The other four are private desktop (session canvas) smokes: `video` (port 7782, capture to presented frame), `workspace-input` (7781, typing lands in the canvas workspace), `resize` (7787, viewer-driven stream resolution) and `focus-release` (7788, no key left held after a session). Each creates a private desktop. A host stopped mid-session can leave that display behind until logout, so let each script end on its own and never interrupt it. Before running any smoke, confirm `Scripts/assert-smoke-isolated.sh <smoke>` exits 0.
 
 After any smoke, before anything else:
 
@@ -101,7 +101,7 @@ Proof standards:
 ## Cleanup
 
 - Renders and loopback leave no process. Nothing to stop.
-- Smokes stop their own host through an exit trap. Afterwards `keep-smoke-evidence.sh` must report `no repo-built Sensorium process running`. If it lists a pid this run started, first check its log: the last `connected` line must be followed by `disconnected` (stopping a host mid-session can strand a virtual display until logout). Then `kill -TERM <that pid>` and rerun the helper. Never kill by name, never use SIGKILL, never touch an `/Applications/...` process or a pid you did not start.
+- Smokes stop their own host through an exit trap. Afterwards `keep-smoke-evidence.sh` must report `no repo-built Sensorium process running`. If it lists a pid this run started, first check its log: the last `connected` line must be followed by `disconnected` (stopping a host mid-session can strand a private desktop until logout). Then `kill -TERM <that pid>` and rerun the helper. Never kill by name, never use SIGKILL, never touch an `/Applications/...` process or a pid you did not start.
 - Smoke state under `.build/real-local-*-smoke` may stay; the next run of that smoke wipes it. Never delete `Artifacts/verify/`.
 - If a display mode or display count changed and was not put back, stop and report it. Do not try to repair a display.
 

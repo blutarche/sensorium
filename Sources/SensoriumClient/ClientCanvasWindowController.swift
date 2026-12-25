@@ -13,6 +13,7 @@ import MetalKit
 /// without a window.
 @MainActor
 public final class ClientCanvasWindowController: @MainActor SessionCanvasWindow, SessionWindowChrome, ViewerMenuCommandTarget, @unchecked Sendable {
+    private var unfocusedDimming: ViewerWindowDimming?
     private let window: NSWindow
     /// The address-derived title until `updateTitle(_:)` learns the host's
     /// own name from `canvasReady`; `attach(session:)` resets to whatever
@@ -240,13 +241,8 @@ public final class ClientCanvasWindowController: @MainActor SessionCanvasWindow,
         self.title = title
         window.title = title
         window.contentView = surfaceView
-        // Ordinary manual resizing stays 16:10 so it never needs a letterbox;
-        // the presenter still letterboxes for cases this can't cover, such as
-        // going fullscreen on a differently-shaped physical display.
-        window.contentAspectRatio = NSSize(
-            width: CGFloat(preset.logicalWidth),
-            height: CGFloat(preset.logicalHeight)
-        )
+        // Leave the window unconstrained so native zoom can fill screens of
+        // any aspect ratio; the presenter letterboxes the remote picture.
 
         // AppKit remembers the frame under this name from here on; a window
         // that has one goes back where the user left it, and only a window
@@ -281,18 +277,16 @@ public final class ClientCanvasWindowController: @MainActor SessionCanvasWindow,
             metalView.bottomAnchor.constraint(equalTo: surfaceView.bottomAnchor)
         ])
 
-        // Corner-pinned, not resized with the view: the panel's height is its
-        // rows' business and must never depend on the window's. Constraints
-        // rather than an autoresizing mask because the panel sizes itself
-        // from its content, and a mask needs a frame nobody here can compute.
-        // Pinned to the top-left, inset the same amount below the top as
-        // `metalView` -- both give up the same band to a pinned strip.
+        // Keep the full diagnostics document inside a scrollable viewport
+        // when the canvas is shorter than its readings. Both the viewport
+        // and `metalView` give up the same band to a pinned strip.
         sessionHUD.isHidden = true
         surfaceView.addSubview(sessionHUD, positioned: .above, relativeTo: metalView)
         sessionHUDTop = sessionHUD.topAnchor.constraint(equalTo: surfaceView.topAnchor, constant: ViewerDesign.Space.xs)
         NSLayoutConstraint.activate([
             sessionHUD.leadingAnchor.constraint(equalTo: surfaceView.leadingAnchor, constant: ViewerDesign.Space.xs),
-            sessionHUDTop
+            sessionHUDTop,
+            sessionHUD.bottomAnchor.constraint(lessThanOrEqualTo: surfaceView.bottomAnchor, constant: -ViewerDesign.Space.xs)
         ])
 
         // Topmost, so a dead session is never hidden behind anything -- the
@@ -403,7 +397,7 @@ public final class ClientCanvasWindowController: @MainActor SessionCanvasWindow,
         // wire. An Escape the strip does not take is passed on untouched, since
         // it is then an ordinary keystroke for the machine being worked on.
         shortcutStripKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self.window else { return event }
+            guard let self, event.window === self.window, self.shortcutStrip.isAvailable else { return event }
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let toggle = SystemShortcutCatalog.shortcutStripToggle
             if CanvasModifierFlags(appKitFlags: modifiers) == toggle.modifiers,
@@ -494,6 +488,7 @@ public final class ClientCanvasWindowController: @MainActor SessionCanvasWindow,
             self?.onCloseRequested?()
         }
         window.delegate = closeDelegate
+        unfocusedDimming = ViewerWindowDimming(window: window)
     }
 
     /// Offsets a second canvas from the first, by AppKit's own cascade step
@@ -769,6 +764,7 @@ public final class ClientCanvasWindowController: @MainActor SessionCanvasWindow,
     /// monitor and the View menu are the same act rather than two.
     public func toggleTelemetryOverlay() {
         sessionHUD.isHidden.toggle()
+        statusOverlay.leadingKeepClear = sessionHUD.isHidden ? 0 : CGFloat(SessionHUDClearance.keepClear)
     }
 
     /// Likewise for captured-pointer mode, and it matters more here: this
@@ -840,6 +836,10 @@ public final class ClientCanvasWindowController: @MainActor SessionCanvasWindow,
     /// exists, and read by `displayCountMenuState` above.
     public func updateIsHostScreenSession(_ isHostScreenSession: Bool) {
         cachedIsHostScreenSession = isHostScreenSession
+    }
+
+    public func updateMacOSShortcutsAvailable(_ available: Bool) {
+        shortcutStrip.setAvailable(available)
     }
 
     /// The Displays menu's own action. Forwarded rather than acted on here:
@@ -1133,6 +1133,13 @@ final class ViewerSessionStatusOverlay: NSView {
     /// Collapsed to nothing when a state offers no buttons, so a panel with
     /// only words keeps its own padding.
     private var buttonRowTop: NSLayoutConstraint!
+    private var panelCentreX: NSLayoutConstraint!
+    /// How much of this view's leading edge something else holds -- the
+    /// diagnostics panel while it is shown. The panel moves off it when the
+    /// view has room, see `SessionHUDClearance`.
+    var leadingKeepClear: CGFloat = 0 {
+        didSet { needsLayout = true }
+    }
     var onAction: ((ViewerSessionAction) -> Void)?
 
     init() {
@@ -1142,9 +1149,9 @@ final class ViewerSessionStatusOverlay: NSView {
 
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.wantsLayer = true
-        panel.layer?.backgroundColor = ViewerDesign.chromeBg2.cgColor
+        panel.layer?.setAppearanceColor(ViewerDesign.chromeBg2.nsColor, for: "backgroundColor")
         panel.layer?.borderWidth = 1
-        panel.layer?.borderColor = ViewerDesign.chromeBorder2.cgColor
+        panel.layer?.setAppearanceColor(ViewerDesign.chromeBorder2.nsColor, for: "borderColor")
         panel.layer?.cornerRadius = ViewerDesign.Radius.base
         addSubview(panel)
 
@@ -1155,7 +1162,7 @@ final class ViewerSessionStatusOverlay: NSView {
 
         eyebrow.translatesAutoresizingMaskIntoConstraints = false
         eyebrow.font = ViewerDesign.font(mono: true, size: 12, weight: .medium)
-        eyebrow.textColor = ViewerDesign.muted2.nsColor
+        eyebrow.textColor = ViewerDesign.muted.nsColor
         panel.addSubview(eyebrow)
 
         headline.translatesAutoresizingMaskIntoConstraints = false
@@ -1189,8 +1196,9 @@ final class ViewerSessionStatusOverlay: NSView {
         panel.addSubview(buttonRow)
 
         let inset = ViewerDesign.Space.lg
+        panelCentreX = panel.centerXAnchor.constraint(equalTo: centerXAnchor)
         NSLayoutConstraint.activate([
-            panel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            panelCentreX,
             panel.centerYAnchor.constraint(equalTo: centerYAnchor),
             // One width for every state (`StatusPanelLayout.sessionPanelWidth`),
             // so the panel does not jump as the session changes state under
@@ -1227,6 +1235,18 @@ final class ViewerSessionStatusOverlay: NSView {
         fatalError("init(coder:) is not used")
     }
 
+    override func layout() {
+        let width = Double(StatusPanelLayout.sessionPanelWidth)
+        let originX = SessionHUDClearance.statusPanelOriginX(
+            canvasWidth: Double(bounds.width), panelWidth: width, keepClear: Double(leadingKeepClear)
+        )
+        let offset = CGFloat(originX + width / 2) - bounds.width / 2
+        if panelCentreX.constant != offset {
+            panelCentreX.constant = offset
+        }
+        super.layout()
+    }
+
     func apply(_ status: ViewerSessionStatus) {
         isHidden = !status.isOverlayVisible
         if status.indicatorPulses {
@@ -1245,15 +1265,15 @@ final class ViewerSessionStatusOverlay: NSView {
         guard status.isOverlayVisible else { return }
         // Opaque before a first frame exists, a scrim once there is a picture
         // underneath to mark as stale.
-        layer?.backgroundColor = status.dimsCanvas
-            ? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.66).cgColor
-            : ViewerDesign.chromeBg.cgColor
-        toneDot.layer?.backgroundColor = ViewerDesign.color(for: status.tone).cgColor
+        layer?.setAppearanceColor(status.dimsCanvas
+            ? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.66)
+            : ViewerDesign.chromeBg.nsColor, for: "backgroundColor")
+        toneDot.layer?.setAppearanceColor(ViewerDesign.color(for: status.tone).nsColor, for: "backgroundColor")
         eyebrow.attributedStringValue = NSAttributedString(
             string: status.eyebrow,
             attributes: [
                 .font: ViewerDesign.font(mono: true, size: 12, weight: .medium),
-                .foregroundColor: ViewerDesign.muted2.nsColor,
+                .foregroundColor: ViewerDesign.muted.nsColor,
                 .kern: ViewerDesign.kern(ViewerDesign.Tracking.widest, size: 12)
             ]
         )
@@ -1367,11 +1387,11 @@ final class ViewerActionButton: NSButton {
     }
 
     private func refreshAppearance(isFocused: Bool = false) {
-        layer?.backgroundColor = (isPrimaryAction ? ViewerDesign.accent : ViewerDesign.bg4).cgColor
+        layer?.setAppearanceColor((isPrimaryAction ? ViewerDesign.accent : ViewerDesign.bg4).nsColor, for: "backgroundColor")
         layer?.borderWidth = isFocused ? 1 : 0
         // The accent is the focus colour, except on the button that is already
         // filled with it.
-        layer?.borderColor = (isPrimaryAction ? ViewerDesign.ink : ViewerDesign.accent).cgColor
+        layer?.setAppearanceColor((isPrimaryAction ? ViewerDesign.ink : ViewerDesign.accent).nsColor, for: "borderColor")
     }
 }
 #endif

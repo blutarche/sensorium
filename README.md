@@ -1,12 +1,20 @@
 <p align="center">
-  <img src="Packaging/linux/icons/hicolor/256x256/apps/com.sensorium.viewer.png" width="96" height="96" alt="">
+  <img src="docs/media/logo.svg" width="128" height="128" alt="Sensorium">
 </p>
 
 <h1 align="center">Sensorium</h1>
 
 <p align="center">
+  <b>A remote desktop with nobody in the middle 🤫</b><br>
   See and control one of your machines from another, over your own Tailscale network.<br>
-  Two apps and a six-digit code. No account, no relay, no telemetry.
+  Two native apps and a six-digit code.
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/blutarche/sensorium?color=7C70F5&label=release"></a>
+  <a href="#requirements"><img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20Fedora-5A4FC0"></a>
+  <a href="#license"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-34343F"></a>
+  <img alt="Swift 6, no dependencies, no webview" src="https://img.shields.io/badge/swift%206-no%20dependencies%2C%20no%20webview-F0A8D0">
 </p>
 
 <p align="center">
@@ -19,7 +27,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/pairing-still.png">
-    <img src="docs/media/pairing.gif" width="880" alt="Pairing, one machine at a time. In Sensorium Host, Show pairing code reveals six digits. In Sensorium, Add a Machine lists the tailnet, the host is picked, the code is typed, and Pair is clicked. The session window then shows the host's screen, with an editor and a terminal, and typing in it runs a test on the host. A badge on the host names the connected machine, with a Stop button. It ends on the Sensorium logo above the live session window.">
+    <img src="docs/media/pairing.gif" width="880" alt="Pairing, one machine at a time. In Sensorium Host, Show Pairing Code reveals six digits. In Sensorium, Add a Machine lists the tailnet, the host is picked, the code is typed, and Pair is clicked. The session window then shows the host's screen, with an editor and a terminal, and typing in it runs a test on the host. A badge on the host names the connected machine, with a Stop button. It ends on the Sensorium logo above the live session window.">
   </picture>
 </p>
 
@@ -27,11 +35,28 @@
 <code>Scripts/render-ui-previews.swift</code>, and the editor and terminal by
 <code>Scripts/make-readme-media.swift</code>. No screen was recorded.</sub></p>
 
+## Why
+
+Most remote desktops send your screen through someone else's cloud. Most want an account first.
+Sensorium connects your two machines directly. Nothing in between keeps a copy.
+
+| What it takes | How many |
+| --- | --- |
+| Accounts to sign up for | 0 |
+| Servers of ours between your machines | 0 |
+| Telemetry, analytics or crash reports | 0 |
+| Third-party Swift packages | 0 |
+| Terminal commands to set it up on macOS | 0 |
+| Digits to pair a machine | 6 |
+
+The only other thing it talks to is GitHub, on macOS, to check for updates.
+
 ## What it is
 
 Sensorium is two apps.
 
-- **Sensorium Host** runs on the machine you want to reach. It needs macOS.
+- **Sensorium Host** runs on the machine you want to reach. It runs on macOS,
+  with a Fedora build available from source.
 - **Sensorium** runs on the machine you sit at, on macOS or Fedora.
 
 The viewer shows the host's screen in a window and sends your keyboard,
@@ -44,14 +69,14 @@ stay reachable with nobody in front of it.
 ## How it works
 
 1. Open **Sensorium Host** on the machine you want to reach. Grant the
-   permissions its window asks for. Click **Show pairing code**.
+   permissions its window asks for. Click **Show Pairing Code**.
 2. Open **Sensorium** on the other machine. Pick the host from your tailnet,
    or type its address, and enter the six digits.
 3. You are in. From then on, click the host in **Your Machines** to connect.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
-  <img src="docs/architecture.svg" alt="The Sensorium app on the machine you sit at sends input and clipboard to Sensorium Host on the machine you reach and gets H.264 video back, over your tailnet. The host captures one of its existing screens. Only if allowed, it can create a private virtual desktop instead.">
+  <img src="docs/architecture.svg" alt="The Sensorium app on the machine you sit at sends input and clipboard to Sensorium Host on the machine you reach and gets H.264 video back, over your tailnet. The host captures one of its existing screens. Only if allowed, it can create a private desktop instead.">
 </picture>
 
 ## What you can do
@@ -65,9 +90,8 @@ stay reachable with nobody in front of it.
 - **Send system shortcuts** such as Mission Control, Spotlight and
   Command-Tab to the host, not to the machine in front of you.
 - **Reconnect on its own** after a dropped link.
-- **Open a private desktop** instead: a separate virtual display that never
-  shows on the host's screens. Off by default. The person at the host turns
-  it on.
+- **Open a private desktop** instead: a separate desktop that is never shown
+  on the host's screens. Off by default. The person at the host turns it on.
 - **Connect by name on the local network**, such as `mini.local`, without
   Tailscale. Off by default, and meant for networks you trust.
 
@@ -81,13 +105,13 @@ The person at the host always knows when someone is on their screen.
 
 - A badge names the connected machine and the display it sees. It stays on
   top, on every Space, with a **Stop** button. Stop is also in the menu bar.
-- **Ask me first** can be turned on for any paired machine. Then, if someone
-  used the host in the last few minutes, they are asked and must agree.
-  It is off by default.
+- **Ask me first if this machine is in use** can be turned on for any paired
+  machine. Then, if someone used the host in the last few minutes, they are
+  asked and must agree. It is off by default.
 - Every host screen session leaves a local record: which machine, which
   display, and when it started and stopped.
-- Screen sharing can be turned off for one paired machine, or the machine
-  removed. A live session ends at once.
+- **Share host screen** can be turned off for one paired machine, or the
+  machine removed. A live session ends at once.
 
 Sensorium never creates, removes, rearranges or mirrors a physical display.
 The one change it makes is the resolution, on request, and it puts that back.
@@ -107,7 +131,8 @@ rest.
 
 ## Requirements
 
-- **Host:** macOS 13 or later, on Apple silicon. Built and tested only on macOS 26.
+- **Host:** macOS 13 or later on Apple silicon, or Fedora 44 with KDE Plasma
+  on Wayland. The Fedora host streams one authorized monitor at a time.
 - **Viewer:** macOS 13 or later, or Fedora 44 with KDE Plasma on Wayland.
 - **Network:** both machines on the same Tailscale tailnet. The host needs
   Tailscale even when the local network setting is on.
@@ -131,9 +156,9 @@ it carries the project's update signature and the same signing certificate
 as the app already running. The host waits until no machine is connected,
 and goes back to the old version if the new one does not start.
 
-For Fedora, download the RPM from the [release page](../../releases). It
-updates through its package. [Install on Linux](docs/install.md#linux-fedora-44-kde-plasma-on-wayland)
-has the steps, including hardware video decoding.
+For Fedora, download the viewer RPM from the [release page](../../releases).
+The Fedora host is built from source as its own RPM. [Install on Linux](docs/install.md#linux-fedora-44-kde-plasma-on-wayland)
+has the steps for both.
 
 To build from source instead:
 
@@ -164,8 +189,8 @@ No. The host uses Screen Recording to capture and Accessibility to type and
 click. See [macOS permissions](docs/macos-permissions.md).
 
 **Does it talk to anything besides my other machine?**
-Only GitHub, on macOS, to check for and download updates. Turning automatic
-updates off stops that. See [Privacy](docs/privacy.md#update-checks).
+Only GitHub, to check for and download updates. On macOS and in the Linux
+viewer, turning automatic updates off stops that. See [Privacy](docs/privacy.md#update-checks).
 
 **Can I connect from Windows, a phone or a browser?**
 No. The viewer runs on macOS and Fedora only.

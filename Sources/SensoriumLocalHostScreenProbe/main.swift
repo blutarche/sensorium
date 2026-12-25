@@ -33,6 +33,16 @@ import SensoriumHost
 /// into a real display, and what lands there is read back from AppKit and from
 /// `NSEvent.mouseLocation` -- this process's own view of the machine, not any
 /// bookkeeping the session kept.
+///
+/// Before the display-mode round trip, `enter` also proves motion-time
+/// resolution: a large window of dense, scrollable content stands on the armed
+/// display, the viewer scrolls it for a moment, and the sizes of the decoded
+/// frames are judged by `StreamMotionProof` -- the motion size while the scroll
+/// runs, the full size soon after it stops, and the full size from then on. It
+/// prints the verdict as `motion_check=` and leaves failing the run to
+/// `Scripts/run-real-local-host-screen-smoke.sh`, which reports each failure
+/// on its own. It runs ahead of the mode round trip so the stream is measured
+/// on the display's own mode, the one the person at this machine really uses.
 @main
 @MainActor
 struct SensoriumLocalHostScreenProbe {
@@ -154,19 +164,13 @@ struct SensoriumLocalHostScreenProbe {
         print("host_screen_probe_armed_display_id=\(display.id)")
     }
 
-    /// docs/host-screen-design.md §6.2: a host-screen session starts without asking only when
-    /// nobody has touched this machine for several minutes. Anyone who starts this
-    /// rig has, by definition, just touched it, so the rig waits that out
-    /// rather than leaving a prompt on a real screen with nobody expecting it.
-    /// Waiting cannot be skipped from the wire and is not a way around the
-    /// rule: it is the same reading the host itself takes, read here first so
-    /// a run that could only ever be refused says so instead.
+    /// Keeps unattended pointer and keyboard tests from interfering with local
+    /// use. This harness precondition is separate from the host's optional
+    /// "Ask me first" setting.
     private static func waitForNobodyAtThisMac(rawTimeout: String) async {
         guard let timeout = Double(rawTimeout), timeout > 0 else {
             usageAndExit()
         }
-        // A second past the host's own threshold, because the host refuses an
-        // exact tie: "an exact tie resolves toward asking."
         let required = HostScreenPresenceRule.recommendedPresenceThreshold + 1
         let signal = CoreGraphicsLocalActivitySignal()
         let deadline = Date().addingTimeInterval(timeout)
@@ -185,7 +189,7 @@ struct SensoriumLocalHostScreenProbe {
             lastReported = seconds
             try? await Task.sleep(for: .seconds(5))
         }
-        print("BLOCKED: someone is using this machine, so the host would ask them before sharing a screen. "
+        print("BLOCKED: someone is using this machine, so pointer and keyboard verification would interfere with their work. "
             + "Leave it alone for \(Int(required / 60)) minutes and run this again.")
         Foundation.exit(3)
     }
@@ -194,9 +198,7 @@ struct SensoriumLocalHostScreenProbe {
         let port = try endpointPort(rawPort)
         let identity = try FileDeviceIdentityStore(url: identityURL()).loadOrCreate()
         let approval = try JSONDecoder().decode(SavedApproval.self, from: Data(contentsOf: approvalURL()))
-        guard let display = targetDisplay(), let screen = screen(for: display) else {
-            throw HostScreenProbeError.noTargetDisplay
-        }
+        let preferredIdentity = targetDisplay().map { HostScreenDisplayIdentity($0).wireStableIdentifier }
 
         let connection = NetworkControlConnection(
             host: NWEndpoint.Host(host),
@@ -214,101 +216,48 @@ struct SensoriumLocalHostScreenProbe {
         await session.setCanvasObserver(window.canvasObserver())
         let outcome = try await session.connect(
             deviceName: deviceName,
-            target: .hostScreen(displayIdentity: HostScreenDisplayIdentity(display).wireStableIdentifier)
+            target: .offeredHostScreen(preferredDisplayIdentity: preferredIdentity)
         )
         guard case let .hostScreen(geometry, _, _) = outcome else {
             throw HostScreenProbeError.sessionIsNotHostScreen
         }
+        guard let selectedIdentity = await session.hostScreenDisplayIdentity,
+              let display = targetDisplay(identity: selectedIdentity) else {
+            await session.disconnect(reason: "probe-display-unavailable")
+            throw HostScreenProbeError.noTargetDisplay
+        }
+        print("host_screen_probe_selected_display_id=\(display.id)")
         print("host_screen_geometry=\(geometry.logicalWidth)x\(geometry.logicalHeight)@\(geometry.backingScale)")
+        guard let screen = screen(for: display) else {
+            await session.disconnect(reason: "probe-screen-unavailable")
+            throw HostScreenProbeError.noTargetDisplay
+        }
         await window.show()
 
         let runner = ClientSessionRunner(connection: connection, session: session, window: window)
 
-        // Viewer-driven mode-change state, fed by the runner's own callbacks
-        // so the exchange is read exactly as a real viewer would see it --
-        // never by asking the host or CoreGraphics directly what it just did.
-        var offeredModes: [HostScreenModeEntry] = []
-        var offeredCurrentModeID: String?
-        var modeApplied: (geometry: SessionSurfaceGeometry, currentModeID: String)?
-        var modeRefused: String?
-        runner.onHostScreenModeList = { modes, currentModeID in
-            offeredModes = modes
-            offeredCurrentModeID = currentModeID
-        }
-        runner.onHostScreenModeApplied = { geometry, currentModeID in
-            modeApplied = (geometry, currentModeID)
-        }
-        runner.onHostScreenModeRefused = { reason in
-            modeRefused = reason
-        }
+        let modeRoundTrip = HostScreenModeRoundTrip(display: display)
+        modeRoundTrip.observe(runner)
 
-        try runner.start()
+        let decodedSizes = DecodedFrameSizes()
+        try runner.start(onDecodedFrame: { frame in decodedSizes.record(width: frame.width, height: frame.height) })
         print("host_screen_viewer_started=yes")
 
-        // The mode this display was on before any of this touched it, held
-        // as the live `CGDisplayMode` object itself, not just a description
-        // of it, because the probe-side fallback restore below needs to hand
-        // CoreGraphics that exact object, never one re-derived from a
-        // description of it.
-        let originalMode = CGDisplayCopyDisplayMode(display.id)
-        let originalModeSnapshot = originalMode.map(DisplayModeSnapshot.init)
-        print("mode_before=\(originalModeSnapshot?.line ?? "unknown")")
+        try await proveMotionResolution(
+            session: session,
+            geometry: geometry,
+            display: display,
+            screen: screen,
+            decodedSizes: decodedSizes
+        )
 
-        var modeChangeError: Error?
-        var modeChangeWasSkipped = false
-        if await pollUntil(seconds: 10, condition: { !offeredModes.isEmpty }) == false {
-            print("mode_requested=none")
-            print("mode_applied=no")
-            modeChangeError = HostScreenProbeError.modeListNeverArrived
-        } else if await pollFrames(atLeast: 1, within: 10, runner: runner) == false {
-            print("mode_requested=none")
-            print("mode_applied=no")
-            modeChangeError = HostScreenProbeError.noPresentedFrames
-        } else if let target = Self.largestOtherHiDPIMode(in: offeredModes, excluding: offeredCurrentModeID) {
-            print("mode_requested=\(target.modeID)")
-            let framesBeforeRequest = await presentedFrameCount(runner)
-            await runner.requestHostScreenMode(target.modeID)
-            let arrived = await pollUntil(seconds: 15, condition: { modeApplied != nil || modeRefused != nil })
-            if !arrived {
-                print("mode_applied=no")
-                modeChangeError = HostScreenProbeError.modeChangeTimedOut
-            } else if let modeRefused {
-                print("mode_applied=no")
-                modeChangeError = HostScreenProbeError.modeChangeRefused(modeRefused)
-            } else {
-                print("mode_applied=yes")
-                // Presented frames must resume quickly, not merely
-                // eventually: a host that keeps the old capture's packet
-                // sequencer picks back up within a frame or two, while one
-                // that restarted it at zero is silently discarded by the
-                // viewer's own `VideoFrameIngress` until the new count climbs
-                // back past the old one, which can take minutes at a low
-                // frame rate.
-                if let resumedWithin = await pollFramesElapsed(
-                    atLeast: framesBeforeRequest + 5, within: 3, runner: runner
-                ) {
-                    print(String(format: "mode_frames_resumed_within=%.1f", resumedWithin))
-                } else {
-                    modeChangeError = HostScreenProbeError.framesDidNotResumeAfterModeChange
-                }
-                let pixelMatched = await pollUntil(seconds: 5, condition: {
-                    guard let mode = CGDisplayCopyDisplayMode(display.id) else { return false }
-                    return mode.pixelWidth == target.pixelWidth && mode.pixelHeight == target.pixelHeight
-                })
-                if !pixelMatched, modeChangeError == nil {
-                    modeChangeError = HostScreenProbeError.displayModeDidNotMatchRequest
-                }
-            }
-        } else {
-            print("mode_requested=none")
-            print("mode_applied=skipped-single-mode")
-            modeChangeWasSkipped = true
-        }
+        await modeRoundTrip.run(runner: runner, frameCount: { await presentedFrameCount(runner) })
 
         // A mode change above replaces both the geometry and the display's
         // own bounds; the session-start `geometry` and `display` snapshot
         // are stale from that point on, exactly as they would be for a real
         // viewer, which is why `onHostScreenModeApplied` re-reads both too.
+        let modeApplied = modeRoundTrip.applied
         let currentGeometry = modeApplied?.geometry ?? geometry
         let currentDisplay = modeApplied != nil
             ? (DisplayInventory.active().first { $0.id == display.id } ?? display)
@@ -415,32 +364,7 @@ struct SensoriumLocalHostScreenProbe {
         await session.disconnect(reason: "host-screen-probe-complete")
         target.close()
 
-        // The one unacceptable outcome on a real display: leaving it on a
-        // mode nobody asked to keep. Checked after the session has ended, as
-        // the design requires ("restored when the session ends"), and polled
-        // because that restoration can be asynchronous.
-        if !modeChangeWasSkipped {
-            let matchesOriginal = { () -> Bool in
-                guard let originalModeSnapshot else { return true }
-                guard let mode = CGDisplayCopyDisplayMode(display.id) else { return false }
-                return DisplayModeSnapshot(mode) == originalModeSnapshot
-            }
-            if await pollUntil(seconds: 10, condition: matchesOriginal) {
-                print("mode_restored=yes")
-                print("mode_restored_by=host")
-            } else if let originalMode, probeRestoreMode(originalMode, on: display.id) {
-                let restoredByProbe = await pollUntil(seconds: 5, condition: matchesOriginal)
-                print("mode_restored=\(restoredByProbe ? "yes" : "no")")
-                print("mode_restored_by=probe")
-                if !restoredByProbe {
-                    modeChangeError = modeChangeError ?? HostScreenProbeError.displayNotRestored
-                }
-            } else {
-                print("mode_restored=no")
-                print("mode_restored_by=probe")
-                modeChangeError = modeChangeError ?? HostScreenProbeError.displayNotRestored
-            }
-        }
+        await modeRoundTrip.verifyRestored()
 
         guard presented > 0 else {
             throw HostScreenProbeError.noPresentedFrames
@@ -451,8 +375,255 @@ struct SensoriumLocalHostScreenProbe {
         guard typed else {
             throw HostScreenProbeError.textNeverTyped
         }
-        if let modeChangeError {
+        if let modeChangeError = modeRoundTrip.error {
             throw modeChangeError
+        }
+    }
+
+    /// The viewer-driven display-mode round trip against the real
+    /// `CoreGraphicsHostScreenModeController`, shared by `enter` and
+    /// `lock-typing`: a mode change requested mid-session, applied without
+    /// interrupting the picture, and the mode this display had before always
+    /// put back. It reads the exchange from the runner's own callbacks, exactly
+    /// as a real viewer would, never by asking the host what it just did.
+    ///
+    /// Frame progress is supplied by the caller. `enter` counts presented
+    /// frames; `lock-typing` counts decoded ones, because the lock screen
+    /// covers the probe's own window and nothing is presented there.
+    @MainActor
+    private final class HostScreenModeRoundTrip {
+        private let display: DisplaySnapshot
+        private var offeredModes: [HostScreenModeEntry] = []
+        private var offeredCurrentModeID: String?
+        private var modeRefused: String?
+        private var originalMode: CGDisplayMode?
+        private var originalModeSnapshot: DisplayModeSnapshot?
+        private var wasSkipped = false
+
+        /// The geometry and mode the host reported when it applied the change.
+        private(set) var applied: (geometry: SessionSurfaceGeometry, currentModeID: String)?
+        private(set) var error: Error?
+
+        init(display: DisplaySnapshot) {
+            self.display = display
+        }
+
+        /// Must be called before the runner starts, so the mode list that
+        /// arrives with the session is not missed.
+        func observe(_ runner: ClientSessionRunner) {
+            runner.onHostScreenModeList = { [self] modes, currentModeID in
+                offeredModes = modes
+                offeredCurrentModeID = currentModeID
+            }
+            runner.onHostScreenModeApplied = { [self] geometry, currentModeID in
+                applied = (geometry, currentModeID)
+            }
+            runner.onHostScreenModeRefused = { [self] reason in
+                modeRefused = reason
+            }
+        }
+
+        func run(runner: ClientSessionRunner, frameCount: () async -> Int) async {
+            // The mode this display was on before any of this touched it, held
+            // as the live `CGDisplayMode` object itself, not just a description
+            // of it, because the probe-side fallback restore below needs to hand
+            // CoreGraphics that exact object, never one re-derived from a
+            // description of it.
+            originalMode = CGDisplayCopyDisplayMode(display.id)
+            originalModeSnapshot = originalMode.map(DisplayModeSnapshot.init)
+            print("mode_before=\(originalModeSnapshot?.line ?? "unknown")")
+
+            let poll = SensoriumLocalHostScreenProbe.pollUntil
+            if await poll(10, { !offeredModes.isEmpty }) == false {
+                print("mode_requested=none")
+                print("mode_applied=no")
+                error = HostScreenProbeError.modeListNeverArrived
+            } else if await SensoriumLocalHostScreenProbe.pollFrames(
+                atLeast: 1, within: 10, frameCount: frameCount
+            ) == false {
+                print("mode_requested=none")
+                print("mode_applied=no")
+                error = HostScreenProbeError.noPresentedFrames
+            } else if let target = SensoriumLocalHostScreenProbe.largestOtherHiDPIMode(
+                in: offeredModes, excluding: offeredCurrentModeID
+            ) {
+                print("mode_requested=\(target.modeID)")
+                let framesBeforeRequest = await frameCount()
+                await runner.requestHostScreenMode(target.modeID)
+                let arrived = await poll(15, { applied != nil || modeRefused != nil })
+                if !arrived {
+                    print("mode_applied=no")
+                    error = HostScreenProbeError.modeChangeTimedOut
+                } else if let modeRefused {
+                    print("mode_applied=no")
+                    error = HostScreenProbeError.modeChangeRefused(modeRefused)
+                } else {
+                    print("mode_applied=yes")
+                    // Frames must resume quickly, not merely eventually: a host
+                    // that keeps the old capture's packet sequencer picks back
+                    // up within a frame or two, while one that restarted it at
+                    // zero is silently discarded by the viewer's own
+                    // `VideoFrameIngress` until the new count climbs back past
+                    // the old one, which can take minutes at a low frame rate.
+                    if let resumedWithin = await SensoriumLocalHostScreenProbe.pollFramesElapsed(
+                        atLeast: framesBeforeRequest + 5, within: 3, frameCount: frameCount
+                    ) {
+                        print(String(format: "mode_frames_resumed_within=%.1f", resumedWithin))
+                    } else {
+                        error = HostScreenProbeError.framesDidNotResumeAfterModeChange
+                    }
+                    let displayID = display.id
+                    let pixelMatched = await poll(5, {
+                        guard let mode = CGDisplayCopyDisplayMode(displayID) else { return false }
+                        return mode.pixelWidth == target.pixelWidth && mode.pixelHeight == target.pixelHeight
+                    })
+                    if !pixelMatched, error == nil {
+                        error = HostScreenProbeError.displayModeDidNotMatchRequest
+                    }
+                }
+            } else {
+                print("mode_requested=none")
+                print("mode_applied=skipped-single-mode")
+                wasSkipped = true
+            }
+        }
+
+        /// The one unacceptable outcome on a real display: leaving it on a
+        /// mode nobody asked to keep. Checked after the session has ended, as
+        /// the design requires ("restored when the session ends"), and polled
+        /// because that restoration can be asynchronous.
+        func verifyRestored() async {
+            guard !wasSkipped else { return }
+            let displayID = display.id
+            let originalModeSnapshot = originalModeSnapshot
+            let matchesOriginal = { () -> Bool in
+                guard let originalModeSnapshot else { return true }
+                guard let mode = CGDisplayCopyDisplayMode(displayID) else { return false }
+                return DisplayModeSnapshot(mode) == originalModeSnapshot
+            }
+            let poll = SensoriumLocalHostScreenProbe.pollUntil
+            if await poll(10, matchesOriginal) {
+                print("mode_restored=yes")
+                print("mode_restored_by=host")
+            } else if let originalMode,
+                      SensoriumLocalHostScreenProbe.probeRestoreMode(originalMode, on: displayID) {
+                let restoredByProbe = await poll(5, matchesOriginal)
+                print("mode_restored=\(restoredByProbe ? "yes" : "no")")
+                print("mode_restored_by=probe")
+                if !restoredByProbe {
+                    error = error ?? HostScreenProbeError.displayNotRestored
+                }
+            } else {
+                print("mode_restored=no")
+                print("mode_restored_by=probe")
+                error = error ?? HostScreenProbeError.displayNotRestored
+            }
+        }
+    }
+
+    /// How many scroll events the motion proof sends, and how far apart. A steady
+    /// 60 a second is what a held trackpad flick looks like to the host. The
+    /// step is not a multiple of the content's row height, so no two rows of
+    /// the picture line up with the rows they replace.
+    private static let motionScrollEventCount = 90
+    private static let motionScrollInterval = 1.0 / 60
+    private static let motionScrollStepPoints = 30.0
+    /// How long the picture is left alone before its full size is read, and
+    /// how long it is watched after the scroll stops. The host settles 0.5 s
+    /// after the last change, so the first outlasts the picture opening and
+    /// the second is several times the time `StreamMotionProof` allows.
+    private static let motionQuietSeconds = 3.0
+
+    /// Scrolls a large window of dense content standing on the armed display
+    /// through the viewer's own input path, and judges the decoded frame sizes
+    /// it saw. The window covers most of the display so that a scroll changes
+    /// most of the picture, which is what the host reads as motion.
+    private static func proveMotionResolution(
+        session: ClientSessionController,
+        geometry: SessionSurfaceGeometry,
+        display: DisplaySnapshot,
+        screen: NSScreen,
+        decodedSizes: DecodedFrameSizes
+    ) async throws {
+        let scrollWindow = ScrollTargetWindow(screen: screen)
+        scrollWindow.show()
+        defer { scrollWindow.close() }
+        guard let standingOn = activeDisplay(containing: scrollWindow.centreInGlobalDisplaySpace()),
+              standingOn.id == display.id else {
+            throw HostScreenProbeError.windowNotOnArmedDisplay
+        }
+
+        let viewport = ClientViewportController(
+            mapper: VirtualCanvasInputMapper(
+                logicalWidth: Double(geometry.logicalWidth),
+                logicalHeight: Double(geometry.logicalHeight)
+            ),
+            pointerSink: session
+        )
+        let router = CanvasSurfaceEventRouter(viewport: viewport)
+        _ = await router.route(.boundsChanged(width: Double(geometry.logicalWidth), height: Double(geometry.logicalHeight)))
+        await viewport.canvasDidBecomeReady()
+
+        // Request a known full size and verify it arrives; the host may
+        // still clamp the request to its measured fidelity ceiling.
+        let requestedScale = StreamScalePolicy.maximumScale
+        try await session.sendStreamScalePreference(.fixed(requestedScale))
+        let settledConfiguration = HostScreenEncoderSizing.resolve(for: geometry).configuration.scaled(
+            toStreamScale: min(requestedScale, HostScreenEncoderSizing.maximumStreamScale(for: geometry))
+        )
+        let fullSize = StreamMotionProof.FrameSize(
+            width: settledConfiguration.encodeWidth,
+            height: settledConfiguration.encodeHeight
+        )
+        guard await pollUntil(seconds: 10, condition: {
+            guard let latest = decodedSizes.latest else { return false }
+            return latest.width == fullSize.width && latest.height == fullSize.height
+        }) else {
+            throw HostScreenProbeError.noPresentedFrames
+        }
+        try await Task.sleep(for: .seconds(motionQuietSeconds))
+
+        let local = displayLocalPoint(scrollWindow.centreInScreenSpace(), on: display)
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        var lastScrollAt = startedAt
+        for index in 0..<motionScrollEventCount {
+            let wait = startedAt + Double(index) * motionScrollInterval - ProcessInfo.processInfo.systemUptime
+            if wait > 0 {
+                try await Task.sleep(for: .seconds(wait))
+            }
+            let delivery = await router.route(.scrolled(
+                deltaX: 0,
+                deltaY: -motionScrollStepPoints,
+                x: local.x,
+                y: Double(geometry.logicalHeight) - local.y,
+                phase: nil,
+                momentumPhase: nil
+            ))
+            guard case .delivered = delivery else {
+                print("motion_scroll_route=\(describe(delivery))")
+                throw HostScreenProbeError.pointerNotDelivered
+            }
+            lastScrollAt = ProcessInfo.processInfo.systemUptime
+        }
+        try await Task.sleep(for: .seconds(motionQuietSeconds))
+
+        let frames = decodedSizes.frames(since: startedAt).map { arrival in
+            StreamMotionProof.Frame(
+                milliseconds: Int(((arrival.uptime - startedAt) * 1000).rounded()),
+                size: StreamMotionProof.FrameSize(width: arrival.width, height: arrival.height)
+            )
+        }
+        try await session.sendStreamScalePreference(.automatic)
+        let proof = StreamMotionProof.judge(
+            fullSize: fullSize,
+            expectedMotionSize: settledConfiguration.motionConfiguration.map {
+                StreamMotionProof.FrameSize(width: $0.encodeWidth, height: $0.encodeHeight)
+            },
+            frames: frames,
+            lastScrollMilliseconds: Int(((lastScrollAt - startedAt) * 1000).rounded())
+        )
+        for line in proof.lines {
+            print(line)
         }
     }
 
@@ -488,16 +659,16 @@ struct SensoriumLocalHostScreenProbe {
     /// (never Return, so nothing is submitted) with no click first, and
     /// compares the lower-centre of the streamed frame before and after: the
     /// lock screen centres its password field horizontally in the lower part
-    /// of the display, and typing changes it. The machine is left locked.
+    /// of the display, and typing changes it. It empties the field before
+    /// typing and again after, and fails if the field is not left empty. It
+    /// then runs the display-mode round trip on the locked display and checks
+    /// the display is back on its own mode after disconnecting. The machine is
+    /// left locked.
     private static func lockTyping(host: String, rawPort: String, shotDirectory: String) async throws {
         let port = try endpointPort(rawPort)
         let identity = try FileDeviceIdentityStore(url: identityURL()).loadOrCreate()
         let approval = try JSONDecoder().decode(SavedApproval.self, from: Data(contentsOf: approvalURL()))
-        // A locked machine's display may be asleep and so not active; fall
-        // back to any online one.
-        guard let display = targetDisplay() ?? DisplayInventory.online().first else {
-            throw HostScreenProbeError.noTargetDisplay
-        }
+        let preferredIdentity = targetDisplay().map { HostScreenDisplayIdentity($0).wireStableIdentifier }
         let connection = NetworkControlConnection(
             host: NWEndpoint.Host(host),
             port: port,
@@ -514,16 +685,24 @@ struct SensoriumLocalHostScreenProbe {
         await session.setCanvasObserver(window.canvasObserver())
         let outcome = try await session.connect(
             deviceName: deviceName,
-            target: .hostScreen(displayIdentity: HostScreenDisplayIdentity(display).wireStableIdentifier)
+            target: .offeredHostScreen(preferredDisplayIdentity: preferredIdentity)
         )
         guard case let .hostScreen(geometry, _, _) = outcome else {
             throw HostScreenProbeError.sessionIsNotHostScreen
         }
+        guard let selectedIdentity = await session.hostScreenDisplayIdentity,
+              let display = targetDisplay(identity: selectedIdentity) else {
+            await session.disconnect(reason: "probe-display-unavailable")
+            throw HostScreenProbeError.noTargetDisplay
+        }
+        print("host_screen_probe_selected_display_id=\(display.id)")
         print("host_screen_geometry=\(geometry.logicalWidth)x\(geometry.logicalHeight)@\(geometry.backingScale)")
         await window.show()
 
         let runner = ClientSessionRunner(connection: connection, session: session, window: window)
         let latest = LatestDecodedFrame()
+        let modeRoundTrip = HostScreenModeRoundTrip(display: display)
+        modeRoundTrip.observe(runner)
         try runner.start(onDecodedFrame: { frame in latest.set(frame.pixelBuffer) })
         // Decoded, not presented: a locked host's lock screen covers this
         // probe's own window on the same machine, so nothing is ever presented.
@@ -553,6 +732,10 @@ struct SensoriumLocalHostScreenProbe {
         // The lock screen takes a few seconds to finish drawing its password field.
         try await Task.sleep(for: .seconds(8))
 
+        // Starts from an empty field, whatever an earlier run or person left in it.
+        try await pressBackspace(times: 20, through: router)
+        try await Task.sleep(for: .seconds(1))
+
         let directory = URL(fileURLWithPath: shotDirectory, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         guard let before = latest.get() else { throw HostScreenProbeError.noPresentedFrames }
@@ -573,13 +756,41 @@ struct SensoriumLocalHostScreenProbe {
         let changed = beforeFrame.passwordRegionDiffers(from: afterFrame)
         print("lock_typing_field_changed=\(changed ? "yes" : "no")")
 
+        // Leaves the field as it found it: empty. Polled because the caret
+        // blinks, and a frame caught mid-blink differs from `before` by it.
+        try await pressBackspace(times: 10, through: router)
+        let cleared = await pollUntil(seconds: 3) {
+            guard let frame = latest.get(), let now = try? LockScreenFrame(frame) else { return false }
+            return !beforeFrame.passwordRegionDiffers(from: now)
+        }
+        if let frame = latest.get() {
+            try LockScreenFrame(frame).writePNG(to: directory.appendingPathComponent("lock-after-clearing.png"))
+        }
+        print("lock_typing_field_cleared=\(cleared ? "yes" : "no")")
+
         let escape: UInt16 = 53
         _ = await router.route(.key(keyCode: escape, isDown: true, modifiers: []))
         _ = await router.route(.key(keyCode: escape, isDown: false, modifiers: []))
         try await Task.sleep(for: .seconds(1))
+
+        // Decoded frames, for the same reason the first frame above is: the
+        // lock screen covers this probe's own window, so none is presented.
+        await modeRoundTrip.run(runner: runner, frameCount: { latest.count })
         runner.stop()
         await session.disconnect(reason: "lock-typing-probe-complete")
+        await modeRoundTrip.verifyRestored()
         if !changed { throw HostScreenProbeError.lockFieldUnchanged }
+        if !cleared { throw HostScreenProbeError.lockFieldNotCleared }
+        if let modeChangeError = modeRoundTrip.error { throw modeChangeError }
+    }
+
+    private static func pressBackspace(times: Int, through router: CanvasSurfaceEventRouter) async throws {
+        let delete: UInt16 = 51
+        for _ in 0..<times {
+            _ = await router.route(.key(keyCode: delete, isDown: true, modifiers: []))
+            _ = await router.route(.key(keyCode: delete, isDown: false, modifiers: []))
+            try await Task.sleep(for: .milliseconds(60))
+        }
     }
 
     /// `PointerDelivery` carries no description of its own; this names each
@@ -602,24 +813,28 @@ struct SensoriumLocalHostScreenProbe {
         await runner.latency.metrics().samples(for: .present).count
     }
 
-    private static func pollFrames(atLeast minimum: Int, within seconds: Int, runner: ClientSessionRunner) async -> Bool {
+    private static func pollFrames(
+        atLeast minimum: Int, within seconds: Int, frameCount: () async -> Int
+    ) async -> Bool {
         for _ in 0..<(seconds * 10) {
-            if await presentedFrameCount(runner) >= minimum { return true }
+            if await frameCount() >= minimum { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        return await presentedFrameCount(runner) >= minimum
+        return await frameCount() >= minimum
     }
 
     /// `pollFrames` without the elapsed time it already measures internally
     /// but never reports -- used where how quickly frames resumed is itself
     /// the thing under test, not just whether they eventually did.
-    private static func pollFramesElapsed(atLeast minimum: Int, within seconds: Int, runner: ClientSessionRunner) async -> Double? {
+    private static func pollFramesElapsed(
+        atLeast minimum: Int, within seconds: Int, frameCount: () async -> Int
+    ) async -> Double? {
         let startedAt = Date()
         for _ in 0..<(seconds * 10) {
-            if await presentedFrameCount(runner) >= minimum { return Date().timeIntervalSince(startedAt) }
+            if await frameCount() >= minimum { return Date().timeIntervalSince(startedAt) }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        return await presentedFrameCount(runner) >= minimum ? Date().timeIntervalSince(startedAt) : nil
+        return await frameCount() >= minimum ? Date().timeIntervalSince(startedAt) : nil
     }
 
     /// The last-resort restore this rig owns, used only when the host's own
@@ -663,12 +878,17 @@ struct SensoriumLocalHostScreenProbe {
         }
     }
 
-    /// The display this rig arms and drives: the main one, which is where a
-    /// window opened with no placement of its own already goes. `enter`
-    /// re-checks that its window really stands here before measuring anything
-    /// against it.
-    private static func targetDisplay() -> DisplaySnapshot? {
-        let displays = DisplayInventory.active()
+    /// Resolves the session's selected identity after waking, so input and
+    /// mode measurements use the display the host actually streams.
+    private static func targetDisplay(identity: String? = nil) -> DisplaySnapshot? {
+        if let identity {
+            let matching = DisplayInventory.online().filter {
+                HostScreenDisplayIdentity($0).wireStableIdentifier == identity
+            }
+            return matching.count == 1 ? matching.first : nil
+        }
+        let active = DisplayInventory.active()
+        let displays = active.isEmpty ? DisplayInventory.online() : active
         return displays.first { $0.main } ?? displays.first
     }
 
@@ -806,6 +1026,127 @@ private final class TargetWindow {
     }
 }
 
+/// A large window of dense, text-like content standing on the armed display,
+/// opened to the middle of a very tall document so a scroll in either
+/// direction moves it. Drawn as rows of words rather than glyphs: every row
+/// differs from its neighbours, so a scroll changes nearly every pixel it
+/// covers, as scrolling a page of text does.
+@MainActor
+private final class ScrollTargetWindow {
+    private static let rowCount = 4000
+
+    private let window: NSWindow
+
+    init(screen: NSScreen) {
+        let visible = screen.visibleFrame
+        let frame = visible.insetBy(dx: visible.width * 0.1, dy: visible.height * 0.1)
+        window = NSWindow(
+            contentRect: frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false,
+            screen: screen
+        )
+        window.title = "Sensorium host screen probe scroll target"
+        window.level = .floating
+        let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
+        scrollView.hasVerticalScroller = false
+        scrollView.verticalScrollElasticity = .none
+        scrollView.autoresizingMask = [.width, .height]
+        let document = DenseRowsView(
+            frame: NSRect(
+                x: 0,
+                y: 0,
+                width: scrollView.contentSize.width,
+                height: CGFloat(Self.rowCount) * DenseRowsView.rowHeight
+            )
+        )
+        scrollView.documentView = document
+        window.contentView = scrollView
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: document.frame.height / 2))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    func show() {
+        window.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    /// The window's centre, in AppKit's own screen space.
+    func centreInScreenSpace() -> CGPoint {
+        CGPoint(x: window.frame.midX, y: window.frame.midY)
+    }
+
+    /// The window's centre where a display's own bounds can be asked about it.
+    func centreInGlobalDisplaySpace() -> CGPoint {
+        let flipHeight = NSScreen.screens.first?.frame.maxY ?? 0
+        return CGPoint(x: window.frame.midX, y: flipHeight - window.frame.midY)
+    }
+
+    func close() {
+        window.orderOut(nil)
+    }
+}
+
+private final class DenseRowsView: NSView {
+    static let rowHeight: CGFloat = 12
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        dirtyRect.fill()
+        NSColor.black.setFill()
+        let firstRow = max(0, Int(dirtyRect.minY / Self.rowHeight))
+        let lastRow = Int(dirtyRect.maxY / Self.rowHeight)
+        guard firstRow <= lastRow else { return }
+        for row in firstRow...lastRow {
+            // A different word layout for every row, the same one every time
+            // the row is drawn.
+            var state = UInt64(row) &* 0x9E37_79B9_7F4A_7C15 | 1
+            var x: CGFloat = 8
+            while x < bounds.width - 8 {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                let word = CGFloat(12 + (state >> 33) % 60)
+                NSRect(x: x, y: CGFloat(row) * Self.rowHeight + 3, width: word, height: 6).fill()
+                x += word + 6
+            }
+        }
+    }
+}
+
+/// The size of every frame the viewer decoded and when, written from the
+/// runner's decode callback and read from the probe's task.
+private final class DecodedFrameSizes: @unchecked Sendable {
+    struct Arrival {
+        let uptime: Double
+        let width: Int
+        let height: Int
+    }
+
+    private let lock = NSLock()
+    private var arrivals: [Arrival] = []
+
+    func record(width: Int, height: Int) {
+        let arrival = Arrival(uptime: ProcessInfo.processInfo.systemUptime, width: width, height: height)
+        lock.lock()
+        arrivals.append(arrival)
+        lock.unlock()
+    }
+
+    var latest: Arrival? {
+        lock.lock()
+        defer { lock.unlock() }
+        return arrivals.last
+    }
+
+    func frames(since uptime: Double) -> [Arrival] {
+        lock.lock()
+        defer { lock.unlock() }
+        return arrivals.filter { $0.uptime >= uptime }
+    }
+}
+
 /// The exit code `main` reports once `NSApplication.run()` has returned, since
 /// the work that decides it finishes inside the event loop rather than around
 /// it.
@@ -832,18 +1173,27 @@ private enum HostScreenProbeError: Error {
     case displayNotRestored
     case screenNeverLocked
     case lockFieldUnchanged
+    case lockFieldNotCleared
 }
 
-/// The newest decoded frame, written from the runner's decode callback and
-/// read from the probe's task.
+/// The newest decoded frame and how many have been decoded, written from the
+/// runner's decode callback and read from the probe's task.
 private final class LatestDecodedFrame: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer: CVPixelBuffer?
+    private var decodedCount = 0
 
     func set(_ newBuffer: CVPixelBuffer) {
         lock.lock()
         buffer = newBuffer
+        decodedCount += 1
         lock.unlock()
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return decodedCount
     }
 
     func get() -> CVPixelBuffer? {

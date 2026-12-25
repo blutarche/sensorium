@@ -14,6 +14,14 @@ let package = Package(
         .executable(name: "SensoriumIntegrationTestRunner", targets: ["SensoriumIntegrationTestRunner"]),
         .library(name: "SensoriumUpdate", targets: ["SensoriumUpdate"]),
         .executable(name: "SensoriumUpdateTestRunner", targets: ["SensoriumUpdateTestRunner"]),
+        .library(name: "SensoriumLinuxUpdate", targets: ["SensoriumLinuxUpdate"]),
+        .executable(name: "SensoriumLinuxUpdateTestRunner", targets: ["SensoriumLinuxUpdateTestRunner"]),
+        .library(name: "SensoriumLinuxHost", targets: ["SensoriumLinuxHost"]),
+        .executable(name: "SensoriumLinuxHostTestRunner", targets: ["SensoriumLinuxHostTestRunner"]),
+        .executable(name: "sensorium-host", targets: ["SensoriumLinuxHostApp"]),
+        .executable(name: "SensoriumIndicatorProbe", targets: ["SensoriumIndicatorProbe"]),
+        .executable(name: "SensoriumPortalProbe", targets: ["SensoriumPortalProbe"]),
+        .executable(name: "SensoriumHostWindowProbe", targets: ["SensoriumHostWindowProbe"]),
         .executable(name: "sensoriumd", targets: ["sensoriumd"]),
         .executable(name: "Sensorium", targets: ["Sensorium"]),
         .executable(name: "SensoriumVirtualDisplayPreflight", targets: ["SensoriumVirtualDisplayPreflight"]),
@@ -67,6 +75,20 @@ let package = Package(
             pkgConfig: "glib-2.0",
             providers: [.yum(["glib2-devel"]), .apt(["libglib2.0-dev"])]
         ),
+        // GDBus and the Unix file-descriptor list the portal hands a
+        // PipeWire remote over. Both ship in the GLib development package.
+        .systemLibrary(
+            name: "CGio",
+            path: "Sources/CGio",
+            pkgConfig: "gio-unix-2.0",
+            providers: [.yum(["glib2-devel"]), .apt(["libglib2.0-dev"])]
+        ),
+        .systemLibrary(
+            name: "CPipeWire",
+            path: "Sources/CPipeWire",
+            pkgConfig: "libpipewire-0.3",
+            providers: [.yum(["pipewire-devel"]), .apt(["libpipewire-0.3-dev"])]
+        ),
         .systemLibrary(
             name: "CGtk4",
             path: "Sources/CGtk4",
@@ -99,6 +121,15 @@ let package = Package(
             path: "Sources/CWaylandGlue",
             publicHeadersPath: "include"
         ),
+        // The PipeWire stream callbacks and format pods are C macros and
+        // inline functions Swift cannot import; this wraps them behind a plain
+        // C interface. Empty off Linux.
+        .target(
+            name: "CSensoriumPipeWireGlue",
+            dependencies: ["CPipeWire"],
+            path: "Sources/CSensoriumPipeWireGlue",
+            publicHeadersPath: "include"
+        ),
         .target(
             name: "CVASurfaceExport",
             path: "Sources/CVASurfaceExport",
@@ -111,12 +142,20 @@ let package = Package(
         ),
         .executableTarget(name: "SensoriumCoreTestRunner", dependencies: ["SensoriumCore"]),
         .target(name: "SensoriumVirtualDisplayBridge", path: "Sources/SensoriumVirtualDisplayBridge", publicHeadersPath: "include"),
-        .target(name: "SensoriumHost", dependencies: ["SensoriumCore", "SensoriumVirtualDisplayBridge", "SensoriumUpdate"]),
+        .target(
+            name: "SensoriumHost",
+            dependencies: [
+                "SensoriumCore",
+                .target(name: "SensoriumVirtualDisplayBridge", condition: .when(platforms: [.macOS])),
+                "SensoriumUpdate"
+            ]
+        ),
         .target(
             name: "SensoriumClient",
             dependencies: [
                 "SensoriumCore",
                 .target(name: "SensoriumUpdate", condition: .when(platforms: [.macOS])),
+                .target(name: "SensoriumLinuxUpdate", condition: .when(platforms: [.linux])),
                 .target(name: "COpenSSL", condition: .when(platforms: [.linux])),
                 .target(name: "CAVCodec", condition: .when(platforms: [.linux])),
                 .target(name: "CWayland", condition: .when(platforms: [.linux])),
@@ -137,6 +176,7 @@ let package = Package(
             dependencies: [
                 "SensoriumClient",
                 .target(name: "SensoriumUpdate", condition: .when(platforms: [.macOS])),
+                .target(name: "SensoriumLinuxUpdate", condition: .when(platforms: [.linux])),
                 .target(name: "COpenSSL", condition: .when(platforms: [.linux])),
                 .target(name: "CAVCodec", condition: .when(platforms: [.linux])),
                 .target(name: "CGLib", condition: .when(platforms: [.linux])),
@@ -146,9 +186,82 @@ let package = Package(
         ),
         .executableTarget(name: "SensoriumIntegrationTestRunner", dependencies: ["SensoriumClient", "SensoriumHost", "SensoriumCore"]),
         // macOS only: every source is inside `#if os(macOS)`. The Linux viewer
-        // updates through its package and never links it.
+        // updates itself through `SensoriumLinuxUpdate` instead.
         .target(name: "SensoriumUpdate", dependencies: ["SensoriumCore"]),
         .executableTarget(name: "SensoriumUpdateTestRunner", dependencies: ["SensoriumUpdate", "SensoriumCore"]),
+        // The Linux viewer's update engine. Platform-neutral, so its runner
+        // also passes on macOS.
+        .target(name: "SensoriumLinuxUpdate", dependencies: ["SensoriumCore"]),
+        .executableTarget(name: "SensoriumLinuxUpdateTestRunner", dependencies: ["SensoriumLinuxUpdate", "SensoriumCore"]),
+        // The Linux host. Every source is inside `#if os(Linux)`.
+        .target(
+            name: "SensoriumLinuxHost",
+            dependencies: [
+                "SensoriumCore",
+                "SensoriumHost",
+                .target(name: "SensoriumLinuxUpdate", condition: .when(platforms: [.linux])),
+                .target(name: "COpenSSL", condition: .when(platforms: [.linux])),
+                .target(name: "CAVCodec", condition: .when(platforms: [.linux])),
+                .target(name: "CCairo", condition: .when(platforms: [.linux])),
+                .target(name: "CWayland", condition: .when(platforms: [.linux])),
+                .target(name: "CWaylandProtocols", condition: .when(platforms: [.linux])),
+                .target(name: "CWaylandGlue", condition: .when(platforms: [.linux])),
+                .target(name: "CGLib", condition: .when(platforms: [.linux])),
+                .target(name: "CGio", condition: .when(platforms: [.linux])),
+                .target(name: "CSensoriumPipeWireGlue", condition: .when(platforms: [.linux])),
+                .target(name: "CGtk4", condition: .when(platforms: [.linux]))
+            ]
+        ),
+        .executableTarget(
+            name: "SensoriumLinuxHostTestRunner",
+            dependencies: [
+                "SensoriumLinuxHost",
+                "SensoriumCore",
+                // The shared session core the Linux host runs, for the
+                // end-to-end checks that drive it through the runtime.
+                "SensoriumHost",
+                // The viewer's own decoder, so a round trip proves the
+                // encoder's output is what the viewer actually opens.
+                // Also the macOS viewer's own connection, for the interop
+                // dial mode that proves the Linux server against it.
+                "SensoriumClient",
+                .target(name: "CAVCodec", condition: .when(platforms: [.linux])),
+                .target(name: "COpenSSL", condition: .when(platforms: [.linux]))
+            ]
+        ),
+        // The Linux host executable: `sensorium-host --serve` runs the host
+        // headless, for tests.
+        .executableTarget(
+            name: "SensoriumLinuxHostApp",
+            dependencies: [
+                "SensoriumLinuxHost",
+                .target(name: "CGtk4", condition: .when(platforms: [.linux])),
+                .target(name: "CGLib", condition: .when(platforms: [.linux])),
+                .target(name: "CGLibDispatchBridge", condition: .when(platforms: [.linux]))
+            ]
+        ),
+        // Test scaffolding, never bundled: shows the live-session indicator
+        // for a sample device name, on screen or into a PNG.
+        .executableTarget(
+            name: "SensoriumIndicatorProbe",
+            dependencies: ["SensoriumLinuxHost", .target(name: "CGLib", condition: .when(platforms: [.linux]))]
+        ),
+        // Test scaffolding: asks the portal for a session and reports what it
+        // granted. Refuses to run outside a nested session bus.
+        .executableTarget(
+            name: "SensoriumPortalProbe",
+            dependencies: ["SensoriumLinuxHost", "SensoriumCore"]
+        ),
+        // Test scaffolding, never bundled: draws the host windows' states
+        // into PNGs from invented sample data.
+        .executableTarget(
+            name: "SensoriumHostWindowProbe",
+            dependencies: [
+                "SensoriumLinuxHost",
+                .target(name: "CGLib", condition: .when(platforms: [.linux])),
+                .target(name: "CGtk4", condition: .when(platforms: [.linux]))
+            ]
+        ),
         .executableTarget(name: "sensoriumd", dependencies: ["SensoriumHost", "SensoriumCore", "SensoriumUpdate"]),
         .executableTarget(
             name: "Sensorium",
@@ -156,6 +269,7 @@ let package = Package(
                 "SensoriumClient",
                 "SensoriumCore",
                 .target(name: "SensoriumUpdate", condition: .when(platforms: [.macOS])),
+                .target(name: "SensoriumLinuxUpdate", condition: .when(platforms: [.linux])),
                 .target(name: "CGtk4", condition: .when(platforms: [.linux]))
             ]
         ),
@@ -164,7 +278,7 @@ let package = Package(
         .executableTarget(name: "SensoriumCanvasExerciser", dependencies: ["SensoriumCore"]),
         // Test scaffolding, never bundled: streams synthetic frames through the
         // real host pipeline and listener.
-        .executableTarget(name: "SensoriumBenchHost", dependencies: ["SensoriumHost", "SensoriumCore"]),
+        .executableTarget(name: "SensoriumBenchHost", dependencies: ["SensoriumHost", "SensoriumCore", "SensoriumClient"]),
         .executableTarget(name: "SensoriumLocalWorkspaceInputProbe", dependencies: ["SensoriumCore", "SensoriumClient"]),
         // Depends on SensoriumHost for the arming record and display inventory
         // this rig has to write and read exactly as the host does.
@@ -176,6 +290,7 @@ let package = Package(
             dependencies: [
                 "SensoriumClient",
                 "SensoriumCore",
+                .target(name: "SensoriumLinuxUpdate", condition: .when(platforms: [.linux])),
                 .target(name: "CCairo", condition: .when(platforms: [.linux])),
                 .target(name: "CGtk4", condition: .when(platforms: [.linux]))
             ]

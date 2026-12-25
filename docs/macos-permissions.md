@@ -4,7 +4,7 @@
 
 Both apps keep a key that identifies the machine they run on, in `device-identity.json` under `~/Library/Application Support/Sensorium`. The host keeps a second key there, `host-tls-identity.json`, which holds the certificate the viewer pins when the two machines pair. Each file is readable by its owner only. macOS asks for no permission to read them, so a rebuild changes nothing about them.
 
-If a file cannot be read, the app shows its own window with **Try again** and **Make a new key**. Click **Try again** first. Only click **Make a new key** if the key is really lost, since it replaces the key and the two machines must pair again.
+If a file cannot be read, the app shows its own window with **Try Again** and **Make a New Key**. Click **Try Again** first. Only click **Make a New Key** if the key is really lost, since it replaces the key and the two machines must pair again.
 
 ## Host
 
@@ -12,7 +12,7 @@ Sensorium Host needs three permissions, and can use a fourth macOS service for o
 
 | Permission or service | Used for | Checked by the app |
 |---|---|---|
-| Screen Recording | Capturing the session canvas it streams | Yes |
+| Screen Recording | Capturing the screen it streams | Yes |
 | Accessibility | Injecting mouse and keyboard input | Yes |
 | Remote Desktop | Apple's gate on unattended remote access | No. macOS has no API for it. |
 
@@ -30,9 +30,13 @@ While a session is live, macOS reports Sensorium as the reason the screen stays 
 
 If a screen does not come back within five seconds, the host says so and refuses to share it.
 
-### Grants expire
+### Signing and capture consent
 
-macOS ties a grant to the app's bundle identifier and the certificate that signed it. A rebuild signed with the same certificate keeps the grant. A rebuild signed ad hoc, or with a different certificate, drops it. Since macOS Sequoia, grants also expire about weekly and after a restart.
+macOS ties a grant to the app's bundle identifier and the certificate that signed it. A rebuild signed with the same certificate keeps the grant. A rebuild signed ad hoc, or with a different certificate, drops it.
+
+macOS can also show a direct-capture consent dialog when capture starts. The dialog describes bypassing the system private window picker: Sensorium selects the display requested by the authenticated session instead of presenting that picker locally. The host disables audio capture.
+
+Apple's [Persistent Content Capture entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.persistent-content-capture) supports persistent screen capture for VNC apps. It requires Apple approval, followed by a change to the app's profile. The current build does not include this entitlement.
 
 The host checks both permissions every 30 seconds while it runs. A lost permission logs which System Settings pane to reopen.
 
@@ -62,6 +66,6 @@ Without the grant, these still forward in a remote mode, since they need no perm
 
 These reserved shortcuts stay on the viewer machine without the Accessibility grant, or in `local` mode: Cmd-Tab, Cmd-Shift-Tab, Cmd-Space, Cmd-` and Cmd-Shift-`, and Ctrl-Up, Ctrl-Down, Ctrl-Left, Ctrl-Right.
 
-**Control-Option-Command-Escape** returns the person to the machine in front of them. It leaves fullscreen, hides the viewer, and releases anything the session canvas still holds. No mode forwards it.
+**Control-Option-Command-Escape** returns the person to the machine in front of them. It leaves fullscreen, hides the viewer, and releases anything the session still holds. No mode forwards it.
 
 Cmd-Q forwards under the same condition as the shortcuts above: whenever a viewer window has key focus by default, or only while fullscreen if the mode was changed to `remote-in-fullscreen`. In `local` mode it stays on the viewer machine.

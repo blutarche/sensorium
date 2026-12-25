@@ -29,12 +29,13 @@ public enum GtkViewerStyle {
         public static let dotOnline = "sensorium-dot-online"
         public static let dotOffline = "sensorium-dot-offline"
         public static let dotActivity = "sensorium-dot-activity"
+        public static let dotUnknown = "sensorium-dot-unknown"
         public static let primary = "sensorium-primary"
         /// The outlined counterpart to `primary`: `ViewerFormControls.style`'s
         /// `isPrimary: false` case on macOS, same size and radius.
         public static let secondary = "sensorium-secondary"
         /// A row's own compact action -- `SavedMachineRowButton.cancelButton`
-        /// on macOS: half `primary`'s height, tight horizontal padding.
+        /// on macOS: `secondary`'s fill and border at half `primary`'s height.
         public static let rowAction = "sensorium-row-action"
         /// A bare square icon button with no fill of its own -- the row menu's
         /// "…", `SavedMachineRowButton.moreButton` on macOS.
@@ -51,15 +52,15 @@ public enum GtkViewerStyle {
         public static let headline = "sensorium-headline"
         /// The smaller muted line under a headline.
         public static let detail = "sensorium-detail"
+        /// Added beside `detail` on the one update line that reports a
+        /// failure, drawn in the warning colour as on macOS.
+        public static let warn = "sensorium-warn"
         /// Added beside `muted` or `bad` on the line under a field, which is
         /// smaller than a sentence.
         public static let hint = "sensorium-hint"
         public static let deviceSubtitle = "sensorium-device-subtitle"
-        /// A tailnet device that is not online, drawn dimmer.
-        public static let offline = "sensorium-offline"
         /// A field whose text cannot be edited while a pairing is out.
         public static let readOnly = "sensorium-read-only"
-        public static let monoField = "sensorium-mono-field"
     }
 
     /// The icon a link draws ahead of its title, where macOS draws an SF
@@ -70,6 +71,7 @@ public enum GtkViewerStyle {
         case lookAgain = 1
         case enterManually
         case back
+        case download
 
         public enum Shape: Sendable {
             case polyline([(x: Double, y: Double)], width: Double)
@@ -79,14 +81,10 @@ public enum GtkViewerStyle {
             case fill(x: Double, y: Double, width: Double, height: Double)
         }
 
-        /// Points from the link's leading edge to where its title starts.
-        public var titleOffset: Double {
-            switch self {
-            case .lookAgain: 19
-            case .enterManually: 24
-            case .back: 16
-            }
-        }
+        /// Points from the link's leading edge to where its title starts: the
+        /// same for every icon, since each is centred in one fixed slot, so a
+        /// column of links starts its titles at one x.
+        public var titleOffset: Double { 24 }
 
         // Strokes as heavy as a small SF Symbol's beside 13pt text.
         private static let stroke = 1.1
@@ -98,13 +96,13 @@ public enum GtkViewerStyle {
             case .lookAgain:
                 // A circle open at the top right, with an open head at its
                 // end pointing on round, clockwise.
-                let centre = (x: 7.5, y: 9.17)
+                let centre = (x: 10.0, y: 9.17)
                 let radius = 3.95
                 let top = centre.y - radius
                 return [
                     .arc(x: centre.x, y: centre.y, radius: radius, from: 0, to: 1.5 * .pi, width: Self.stroke),
-                    .polyline([(centre.x, top), (9.6, top)], width: Self.stroke),
-                    .polyline([(7.6, top - 2), (9.6, top), (7.6, top + 2)], width: Self.stroke)
+                    .polyline([(centre.x, top), (12.1, top)], width: Self.stroke),
+                    .polyline([(10.1, top - 2), (12.1, top), (10.1, top + 2)], width: Self.stroke)
                 ]
             case .enterManually:
                 // A keyboard: an outline, two rows of keys, and a row with a
@@ -120,9 +118,17 @@ public enum GtkViewerStyle {
                     + keys(9.6, [0, 5])
                     + [.fill(x: columns[1] - half, y: 9.6 - half, width: columns[4] - columns[1] + Self.key, height: Self.key)]
             case .back:
-                let tip = (x: 3.05, y: 8.17)
+                let tip = (x: 7.05, y: 8.17)
                 let reach = 3.95
                 return [.polyline([(tip.x + reach, tip.y - reach), tip, (tip.x + reach, tip.y + reach)], width: Self.stroke)]
+            case .download:
+                // A circle with an arrow pointing down inside it.
+                let centre = (x: 9.55, y: 7.95)
+                return [
+                    .arc(x: centre.x, y: centre.y, radius: 4.6, from: 0, to: 2 * .pi, width: Self.outline),
+                    .polyline([(centre.x, 5.4), (centre.x, 10.3)], width: Self.outline),
+                    .polyline([(centre.x - 1.95, 8.4), (centre.x, 10.3), (centre.x + 1.95, 8.4)], width: Self.outline)
+                ]
             }
         }
 
@@ -160,7 +166,7 @@ public enum GtkViewerStyle {
     public enum MoreDots {
         public static let buttonSize = 24.0
         /// The middle dot's centre.
-        public static let middle = (x: 11.775, y: 16.815)
+        public static let middle = (x: 11.775, y: 12.0)
         /// From one dot's centre to the next.
         public static let pitch = 4.865
         public static let diameter = 2.68
@@ -269,7 +275,7 @@ public enum GtkViewerStyle {
             box-shadow: none;
         }
         window.sensorium menubar > item {
-            padding: 0 \(Int(MenuMetrics.itemPaddingX))px;
+            padding: 0 \(Int(MenuMetrics.compactItemPaddingX))px;
             margin: \(Int(MenuMetrics.titleInsetY))px 0;
             border: none;
             border-radius: \(radius)px;
@@ -363,18 +369,17 @@ public enum GtkViewerStyle {
             color: \(ink);
         }
         .\(Class.heading) { \(text(20)); \(weight(Weight.windowHeading)) color: \(ink); }
-        .\(Class.eyebrow) { \(monoText(12)); \(weight(Weight.eyebrow)) letter-spacing: \(tracking(12))px; color: \(muted2); }
+        .\(Class.eyebrow) { \(monoText(12)); \(weight(Weight.eyebrow)) letter-spacing: \(tracking(12))px; color: \(palette.warn.hexString); }
         .\(Class.sentence) { \(text(13)); \(weight(Weight.body)) color: \(ink); }
         .\(Class.muted) { \(text(13)); \(weight(Weight.body)) color: \(muted); }
         .\(Class.bad) { \(text(13)); \(weight(Weight.body)) color: \(palette.bad.hexString); }
         .\(Class.headline) { \(text(13)); \(weight(Weight.headline)) }
         .\(Class.detail) { \(text(12)); \(weight(Weight.detail)) color: \(muted); }
+        .\(Class.detail).\(Class.warn) { color: \(palette.warn.hexString); }
         .\(Class.hint) { \(text(12)); \(weight(Weight.hint)) }
         .\(Class.rowName) { font-size: 14px; \(weight(Weight.rowName)) color: \(ink); }
-        .\(Class.rowName).\(Class.offline) { color: \(muted); }
         .\(Class.rowDetail) { \(text(12)); \(weight(Weight.rowDetail)) color: \(muted); }
-        .\(Class.deviceSubtitle) { \(monoText(11)); \(weight(Weight.deviceSubtitle)) color: \(muted); }
-        .\(Class.deviceSubtitle).\(Class.offline) { color: \(muted2); }
+        .\(Class.deviceSubtitle) { \(text(12)); \(weight(Weight.deviceSubtitle)) color: \(muted); }
         .\(Class.row) {
             background-color: \(chromeBg2);
             border: \(border)px solid \(palette.chromeBorder2.hexString);
@@ -382,13 +387,14 @@ public enum GtkViewerStyle {
         }
         .\(Class.row).\(Class.rowSelected) { border-color: \(accent); }
         .\(Class.row):focus-visible { border-color: \(accent); }
-        .\(Class.dotOnline), .\(Class.dotOffline), .\(Class.dotActivity) {
+        .\(Class.dotOnline), .\(Class.dotOffline), .\(Class.dotActivity), .\(Class.dotUnknown) {
             border-radius: \(rowDotRadius)px;
             min-width: \(rowDotSize)px;
             min-height: \(rowDotSize)px;
         }
         .\(Class.dotOnline) { background-color: \(palette.ok.hexString); }
         .\(Class.dotOffline) { background-color: \(palette.bad.hexString); }
+        .\(Class.dotUnknown) { background-color: \(muted2); }
         .\(Class.dotActivity) { background-color: \(palette.warn.hexString); animation: sensorium-pulse 0.7s ease-in-out infinite alternate; }
         @keyframes sensorium-pulse { from { opacity: 1; } to { opacity: 0.35; } }
         .\(Class.primary), .\(Class.secondary), .\(Class.messageSecondary) {
@@ -402,12 +408,13 @@ public enum GtkViewerStyle {
         .\(Class.primary) { background-color: \(accent); border: \(border)px solid \(accent); color: \(chromeBg); }
         .\(Class.primary):disabled { background-color: \(chromeBg2); border: \(border)px solid \(line); color: \(muted2); }
         .\(Class.secondary) { background-color: \(chromeBg2); border: \(border)px solid \(line); }
-        .\(Class.messageSecondary) { background-color: \(bg4); border: \(border)px solid \(line); }
+        .\(Class.messageSecondary) { background-color: \(chromeBg2); border: \(border)px solid \(line); }
         .\(Class.rowAction) {
-            background-color: transparent;
-            border: none;
-            min-height: 24px;
-            min-width: 64px;
+            background-color: \(chromeBg2);
+            border: \(border)px solid \(line);
+            border-radius: \(radius)px;
+            min-height: \(24 - 2 * border)px;
+            min-width: \(64 - 2 * border)px;
             \(text(13));
             \(weight(Weight.button))
         }
@@ -435,12 +442,11 @@ public enum GtkViewerStyle {
             \(weight(Weight.field))
             caret-color: \(palette.accentHi.hexString);
         }
+        window.sensorium entry:focus-visible { border-color: \(accent); }
         window.sensorium entry > text { margin-bottom: 2px; }
-        window.sensorium entry.\(Class.monoField) > text { margin-bottom: 0; }
-        window.sensorium entry > text > placeholder { color: \(muted2); }
+        window.sensorium entry > text > placeholder { color: \(muted); }
         window.sensorium entry > text > selection { background-color: \(selectionBg); color: \(ink); }
         window.sensorium entry.\(Class.readOnly) { color: \(muted); }
-        .\(Class.monoField) { \(mono); }
         window.sensorium entry.\(Class.code) { \(monoText(20)); \(weight(Weight.code)) min-height: \(codeMinHeight)px; }
         \(menus)
         """
