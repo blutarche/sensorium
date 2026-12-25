@@ -8,6 +8,14 @@ once it reaches 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- While you move the pointer, click or type, the macOS viewer now draws
+  each new picture the moment it arrives instead of waiting for the next
+  screen refresh. That wait could add up to one refresh between your action
+  and seeing it. When you stop, pictures are spaced out evenly again as
+  before.
+
 ## [0.7.1] - 2026-11-27
 
 ### Added
