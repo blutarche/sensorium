@@ -49,11 +49,11 @@ Then open the PNGs with the Read tool and look at them. `previews/index.txt` nam
 
 - `host-window-*` Host setup window states. `host-menu-panel-*` host menu-bar panel. `host-rename-sheet`.
 - `host-screen-badge-*` the on-host "being viewed" indicator. `host-screen-presence-prompt-*` the ask-first prompt.
-- `viewer-machines-*`, `viewer-add-*`, `viewer-rename-*`, `viewer-identity-*` the Your Machines window.
+- `viewer-machines-*`, `viewer-add-*`, `viewer-rename-*`, `viewer-identity-*` the Your Machines window. `viewer-update-*` its update line.
 - `viewer-status-*` session status overlays. `viewer-hud-*` stream HUD. `viewer-shortcuts-*` shortcut strip. `viewer-notice-*` display-menu refusal banners.
-- `host-launcher-*`, `host-workspace-content-*` the private-desktop (session canvas) workspace; the launcher lists this machine's real `/Applications`.
+- `host-launcher-*`, `host-workspace-content-*` the private-desktop (session canvas) workspace; the launcher lists four invented applications.
 
-Files with `-natural`/`-stream1.0x`/`-stream1.5x` are canvas content resampled to stream sizes; viewer-local UI has a single pass.
+Files with `-natural`/`-stream1.0x`/`-stream1.5x` are canvas content resampled to stream sizes. Of the viewer's own UI, only `viewer-status-*` has those passes, because it sits over a synthetic frame; the rest has a single pass.
 
 A new UI state counts as verified only if a render of it exists. If the state you changed is not in `index.txt`, add it to `Scripts/render-ui-previews.swift` (delegated, like any shipping change) rather than describing it.
 
@@ -67,7 +67,7 @@ Proof is exit 0 and its `PASS:` lines in `loopback.log`. It drives the real host
 
 ### Real-machine smokes (opt-in only)
 
-Run one only when the task explicitly approves an opt-in macOS integration test. Preconditions, all checked by `doctor.sh` except the last two:
+Run one only when the task explicitly approves an opt-in macOS integration test. Preconditions, all checked by `doctor.sh` except the last two (the lock-typing smoke is the exception to the first; see below):
 
 1. Screen unlocked and a display active. Never unlock it, never type a password.
 2. Ports 7781, 7782, 7783, 7787, 7788 free; a tailnet address present.
@@ -75,6 +75,8 @@ Run one only when the task explicitly approves an opt-in macOS integration test.
 4. Nobody using the machine: the host-screen smoke waits up to 15 minutes for 5 minutes of input idle before it starts.
 
 Every smoke points each process at a throwaway home with both `HOME` and `CFFIXED_USER_HOME` (`HOME` alone does not move Foundation's Application Support directory), and none binds 7777; `Scripts/assert-smoke-isolated.sh` enforces both in every smoke's contract test. Pick the smoke that matches the claim. `Scripts/run-real-local-host-screen-smoke.sh` binds port 7783, pairs a probe, writes the arming record inside that throwaway home, streams this machine's display, moves the pointer, types into a probe window, changes the display mode, restores it, and compares the display inventory before and after.
+
+`Scripts/run-real-local-lock-typing-smoke.sh` also binds 7783 and proves that typing reaches the lock screen: it locks this machine if it is not locked, types five letters (never Return) and compares the password field before and after. It leaves the machine locked, refuses to run (exit 2) unless `SENSORIUM_ALLOW_LOCK=1` is set, needs explicit approval to lock the machine, and has no idle wait. Doctor's `screen locked` blocker does not apply to it. `HOST_APP` can point it at an installed host; its exit trap stops only the instance it started on 7783.
 
 The other four are private desktop (session canvas) smokes: `video` (port 7782, capture to presented frame), `workspace-input` (7781, typing lands in the canvas workspace), `resize` (7787, viewer-driven stream resolution) and `focus-release` (7788, no key left held after a session). Each creates a private desktop. A host stopped mid-session can leave that display behind until logout, so let each script end on its own and never interrupt it. Before running any smoke, confirm `Scripts/assert-smoke-isolated.sh <smoke>` exits 0.
 
@@ -92,7 +94,7 @@ Proof standards:
 
 - Name the tier. A render proves how a state looks; loopback proves the protocol and controller behavior; only a smoke proves real capture, injection and display handling.
 - Show the action and the result: for a flow, the render before and after (for example `viewer-machines-2-list.png` then `viewer-rename-1.png`), or the log lines of the request and its effect.
-- Check side effects, not only pictures: smoke logs `host screen started for`, `host-screen capture started`, `host_screen_frames=N`, `pointer_moved=yes`, `text_typed=yes`, `mode_restored=...`, and an unchanged display inventory.
+- Check side effects, not only pictures: smoke logs `host screen started for`, `host-screen capture started`, `host_screen_frames=N`, `pointer_moved=yes`, `text_typed=yes`, `mode_restored=...`, and an unchanged display inventory; for lock typing, `lock_typing_field_changed=yes` and the `host screen input:` line naming the HID tap.
 - Look at every PNG you cite. `non-bg > 0` only proves it is not blank.
 - Report every tier you skipped and why (for example, smoke blocked: screen locked).
 

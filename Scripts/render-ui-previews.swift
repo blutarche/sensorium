@@ -3097,7 +3097,9 @@ func objects(target: String, sourceExtension: String, objectSuffix: String) -> [
 // executable target elsewhere in the package does not compile.
 for target in ["SensoriumHost", "SensoriumClient"] {
     print("render-ui-previews: building \(target)…")
-    run("swift", ["build", "--target", target], failureMessage: "swift build --target \(target) failed")
+    // The paths read below are the native build system's; Swift 6.4 defaults to
+    // another one, which puts objects and module maps elsewhere.
+    run("swift", ["build", "--build-system", "native", "--target", target], failureMessage: "swift build --target \(target) failed")
 }
 
 let moduleMap = build.appendingPathComponent("SensoriumVirtualDisplayBridge.build/module.modulemap").path
