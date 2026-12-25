@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import CoreGraphics
 import CoreMedia
@@ -257,17 +258,13 @@ func runLauncherDesignAndOperatorTests() async {
                     && hintLines.allSatisfy { $0.count <= CanvasLauncherMetrics.lineBudget },
                 "the keyboard hint is two authored lines, neither ending on a dangling separator nor overrunning the panel"
             )
-            // Two lines of status are laid out, so two lines of status are what
-            // the copy may spend -- including the longest application name a
-            // real catalog offers. The failure message was cut off mid-sentence
-            // when this was left to chance.
             let longName = "Bluetooth File Exchange"
             let everyStatus = [
                 CanvasLauncherPresentation.catalogStatus(count: 0),
                 CanvasLauncherPresentation.catalogStatus(count: 105),
                 CanvasLauncherPresentation.launchingStatus(application: longName),
-                CanvasLauncherPresentation.nothingToLaunchStatus(catalogCount: 0),
-                CanvasLauncherPresentation.nothingToLaunchStatus(catalogCount: 105)
+                CanvasLauncherPresentation.nothingToLaunchStatus(catalogCount: 0, hostName: "Workstation"),
+                CanvasLauncherPresentation.nothingToLaunchStatus(catalogCount: 105, hostName: "Workstation")
             ] + [
                 CanvasApplicationLaunchOutcome.placed(windows: 1),
                 .placed(windows: 3),
@@ -275,11 +272,27 @@ func runLauncherDesignAndOperatorTests() async {
                 .noWindows(attempts: 40),
                 .accessibilityDenied,
                 .launchFailed(message: "NSWorkspace error")
-            ].map { CanvasLauncherPresentation.outcomeStatus(application: longName, outcome: $0) }
-            expect(
-                everyStatus.allSatisfy { $0.text.count <= CanvasLauncherMetrics.lineBudget * 2 },
-                "every status line fits the two lines the panel lays out, at the longest name a real catalog offers"
+            ].map { CanvasLauncherPresentation.outcomeStatus(application: longName, outcome: $0, hostName: "Workstation") }
+            let placement = CanvasHostTestHooks.placementForTesting(
+                displayID: 0, bounds: CGRect(x: 0, y: 0, width: 1920, height: 1200)
             )
+            for status in everyStatus {
+                let layout = CanvasHostTestHooks.launcherStatusLayout(
+                    frame: NSRect(x: 0, y: 0, width: 440, height: 1104), canvas: placement, status: status
+                )
+                let label = NSTextField(labelWithString: HostTextFlow.flow(status.text, names: ["Workstation"]))
+                label.font = CanvasDesign.font(.primary, size: 12)
+                label.lineBreakMode = .byWordWrapping
+                label.maximumNumberOfLines = 0
+                let needed = label.cell?.cellSize(forBounds: NSRect(
+                    x: 0, y: 0, width: layout.statusFrame.width, height: .greatestFiniteMagnitude
+                )).height ?? 0
+                expect(
+                    status.text.isEmpty ? layout.statusFrame.height == 0 : layout.statusFrame.height >= needed - 0.5,
+                    "the launcher grows its status row to show every wrapped line -- got \(layout.statusFrame.height), need \(needed) for \(status.text)"
+                )
+                expect(layout.statusFrame.minY >= layout.hintFrame.maxY, "a wrapped status never overlaps the keyboard hint")
+            }
             expect(
                 CanvasLauncherMetrics.rowHeight
                     == CanvasLauncherMetrics.iconSize + CanvasDesign.Space.xxs * 2
@@ -312,22 +325,24 @@ func runLauncherDesignAndOperatorTests() async {
                     && CanvasLauncherPresentation.catalogStatus(count: 105, showing: nil).text == "105 applications",
                 "an unfiltered list is the plain catalog count, however the caller says so"
             )
+            // Whenever the list is empty, the empty state's heading already
+            // says so, and "0 of 105" or "0 applications" beneath it would
+            // say it again.
             expect(
-                CanvasLauncherPresentation.catalogStatus(count: 105, showing: 0).text == "0 of 105",
-                "a filter matching nothing still counts against the catalog it was filtered from"
+                CanvasLauncherPresentation.catalogStatus(count: 105, showing: 0).text.isEmpty,
+                "a filter matching nothing shows no count under the empty state -- got "
+                    + "\(CanvasLauncherPresentation.catalogStatus(count: 105, showing: 0).text)"
             )
-            // The empty-catalog case leaves the status line blank: the empty
-            // state below it already says the same thing in its own subtext,
-            // and a status line repeating it read as the host stuttering.
             expect(
                 CanvasLauncherPresentation.catalogStatus(count: 0, showing: 0).text.isEmpty
                     && CanvasLauncherPresentation.catalogStatus(count: 0).text.isEmpty,
-                "a host that discovered nothing leaves the status line to the empty state, rather than repeating it"
+                "a host that discovered nothing shows no count under the empty state -- got "
+                    + "\(CanvasLauncherPresentation.catalogStatus(count: 0).text)"
             )
             expect(
                 CanvasLauncherPresentation.emptyState(catalogCount: 0, hostName: "Kestrel Studio")
                     == CanvasLauncherEmptyState(
-                        heading: "Nothing to Launch",
+                        heading: "No applications to launch.",
                         subtext: "Install an application on Kestrel Studio and reconnect."
                     ),
                 "an empty catalog is advised to install something, never to clear a query it does not have -- on "
@@ -345,7 +360,7 @@ func runLauncherDesignAndOperatorTests() async {
             expect(
                 CanvasLauncherPresentation.emptyState(catalogCount: 40)
                     == CanvasLauncherEmptyState(
-                        heading: "No Matching Applications",
+                        heading: "No matching applications.",
                         subtext: "Clear the filter, or type fewer letters."
                     ),
                 "a filter that matched nothing is advised to widen it, because there is something to find"
@@ -368,16 +383,27 @@ func runLauncherDesignAndOperatorTests() async {
             // choose, or launch, and a filter matching nothing has nothing to
             // choose or launch either. Both trim the hint to what still works.
             expect(
-                CanvasLauncherPresentation.footerHint(catalogCount: 0, visibleCount: 0) == "Esc to close",
+                CanvasLauncherPresentation.footerHint(catalogCount: 0, visibleCount: 0) == "Esc to leave",
                 "an empty catalog offers nothing to filter or choose, so the hint is only how to leave"
             )
             expect(
-                CanvasLauncherPresentation.footerHint(catalogCount: 40, visibleCount: 0) == "Type to filter · Esc to close",
+                CanvasLauncherPresentation.footerHint(catalogCount: 40, visibleCount: 0) == "Type to filter · Esc to leave",
                 "a filter matching nothing still offers typing a different query, but nothing yet to choose or launch"
             )
             expect(
                 CanvasLauncherPresentation.footerHint(catalogCount: 40, visibleCount: 12) == CanvasLauncherPresentation.keyboardHint,
                 "a catalog with matches on screen keeps the full hint, unchanged"
+            )
+            // Escape hands the keyboard back to the editor; it does not close
+            // the launcher, so no footer form may say it does.
+            expect(
+                CanvasLauncherPresentation.keyboardHint == "Type to filter · Arrows to choose\nReturn to launch · Esc to leave"
+                    && ![
+                        CanvasLauncherPresentation.keyboardHint,
+                        CanvasLauncherPresentation.footerHint(catalogCount: 0, visibleCount: 0),
+                        CanvasLauncherPresentation.footerHint(catalogCount: 40, visibleCount: 0)
+                    ].contains { $0.contains("Esc to close") },
+                "the footer says Esc leaves the launcher, as the workspace hint does, in every form"
             )
         }
 
@@ -418,9 +444,9 @@ func runLauncherDesignAndOperatorTests() async {
                 "an application that opened no window is a warning, and is not described as failed"
             )
             expect(
-                CanvasLauncherPresentation.outcomeStatus(application: "Safari", outcome: .accessibilityDenied)
+                CanvasLauncherPresentation.outcomeStatus(application: "Safari", outcome: .accessibilityDenied, hostName: "Workstation")
                     == CanvasLauncherStatus(
-                        text: "Safari opened elsewhere. Grant Sensorium Accessibility access on the host machine.",
+                        text: "Safari opened elsewhere on Workstation. Sensorium Host needs Accessibility access there to bring its window here.",
                         severity: .bad
                     ),
                 "a missing Accessibility grant names the one thing that would fix it, without naming an API"
@@ -721,8 +747,9 @@ func runLauncherDesignAndOperatorTests() async {
                 "the translucent accents carry the accent's own channels, at 0.10, 0.30 and 0.32"
             )
             expect(
-                CanvasDesign.bg == DesignColor(hex: 0x0A0A0C) && CanvasDesign.ink == DesignColor(hex: 0xF2EFEA),
-                "the deepest surface and the primary ink decode #0A0A0C and #F2EFEA"
+                CanvasDesign.bg.resolved(for: .dark) == DesignColor(hex: 0x0A0A0C)
+                    && CanvasDesign.ink.resolved(for: .dark) == DesignColor(hex: 0xF2EFEA),
+                "the deepest surface and the primary ink decode #0A0A0C and #F2EFEA in dark"
             )
             // `letter-spacing` is relative to the font size and `kern` is
             // absolute points; the conversion is the only place that can drift.
@@ -748,7 +775,7 @@ func runLauncherDesignAndOperatorTests() async {
                 connection: .notHosting, permissions: granted, problem: "address already in use"
             ).presentation(now: Date())
             expect(
-                couldNotStart.headline == "Could not start hosting",
+                couldNotStart.headline == "Could not start hosting.",
                 "a headline never names the app it already lives in, the same as every sibling headline -- got: "
                     + "\(couldNotStart.headline)"
             )
@@ -759,8 +786,8 @@ func runLauncherDesignAndOperatorTests() async {
                 connection: .notHosting, permissions: granted, problem: HostStartupProblemCopy.tailscaleNotInstalled
             ).presentation(now: Date())
             expect(
-                tailscaleNotRunning.headline == "Tailscale is not running"
-                    && tailscaleNotInstalled.headline == "Tailscale is not installed"
+                tailscaleNotRunning.headline == "Tailscale is not running."
+                    && tailscaleNotInstalled.headline == "Tailscale is not installed."
                     && tailscaleNotRunning.eyebrow == "COULD NOT START"
                     && tailscaleNotInstalled.eyebrow == "COULD NOT START",
                 "a Tailscale problem's headline names the cause under the could-not-start eyebrow, so the card does not "
@@ -772,7 +799,7 @@ func runLauncherDesignAndOperatorTests() async {
                     + "not the grey a neutral status like Ready gets -- got: \(couldNotStart.eyebrowColor)"
             )
             expect(
-                notHosting.eyebrowColor == CanvasDesign.muted2,
+                notHosting.eyebrowColor == CanvasDesign.muted,
                 "a neutral status eyebrow like this not-hosting, no-problem state stays grey -- got: \(notHosting.eyebrowColor)"
             )
             let missingScreenRecording = HostOperatorStatus(
@@ -798,9 +825,9 @@ func runLauncherDesignAndOperatorTests() async {
                 permissions: granted
             ).presentation(now: Date())
             expect(
-                hosting.indicator == .idle && hosting.headline == "Waiting for a machine to connect"
+                hosting.indicator == .idle && hosting.headline == "Waiting for a machine to connect."
                     && hosting.pairingCode == nil && hosting.alerts.isEmpty,
-                "a bound listener with nobody connected reads Waiting for a machine to connect -- several tailnet addresses is not a failure, "
+                "a bound listener with nobody connected reads Waiting for a machine to connect. -- several tailnet addresses is not a failure, "
                     + "and the host listens on all of them, so no one address is named here"
             )
             expect(
@@ -849,9 +876,9 @@ func runLauncherDesignAndOperatorTests() async {
                 "an expired code is withdrawn rather than left on the menu bar to be read aloud"
             )
             expect(
-                expiredPairing.headline == "Waiting for a machine to connect",
+                expiredPairing.headline == "Waiting for a machine to connect.",
                 "an expired code leaves the status line unchanged -- no machine is connected either way -- and its own "
-                    + "section falls back to a Show pairing code button instead of a second wording here"
+                    + "section falls back to a Show Pairing Code button instead of a second wording here"
             )
 
             let peerName = "Kestrel Laptop Pro"
@@ -880,6 +907,10 @@ func runLauncherDesignAndOperatorTests() async {
                 "the alert carries the System Settings pane that grants exactly that permission"
             )
             expect(
+                missingCapture.alerts.first?.windowButtonTitle == "Open Screen Recording Settings",
+                "the window's button is Title Case like every other button -- got: \(missingCapture.alerts.first?.windowButtonTitle ?? "nil")"
+            )
+            expect(
                 missingCapture.detail == "Kestrel Laptop Pro sees nothing until you allow Screen Recording for Sensorium Host in System Settings.",
                 "the canvas-mode privacy sentence -- \"a virtual display, not this machine's own screen\" -- is false and self-contradicting the moment nothing is actually visible at all; the status card itself now carries the Screen Recording sentence as one block, in place of that false claim -- got: \(missingCapture.detail)"
             )
@@ -896,9 +927,16 @@ func runLauncherDesignAndOperatorTests() async {
                 "the alert itself still carries the whole sentence, even though the panel no longer draws it as a second card -- got: \(missingCapture.alerts.first?.detail ?? "nil")"
             )
             let missingCaptureTexts = CanvasHostTestHooks.menuBarPanelTexts(missingCapture)
+            // The panel draws these with its break points tidied (non-breaking
+            // spaces and hyphens); the words are what this asserts.
+            let missingCaptureWords = missingCaptureTexts.map {
+                $0.string
+                    .replacingOccurrences(of: HostTextFlow.noBreakSpace, with: " ")
+                    .replacingOccurrences(of: HostTextFlow.nonBreakingHyphen, with: "-")
+            }
             expect(
-                missingCaptureTexts.map(\.string) == ["SCREEN RECORDING NEEDED", "Connected to Kestrel Laptop Pro", missingCapture.detail],
-                "one block: the gold SCREEN RECORDING NEEDED eyebrow and headline, then the Screen Recording sentence -- no second eyebrow beneath it -- got: \(missingCaptureTexts.map(\.string))"
+                missingCaptureWords == ["SCREEN RECORDING NEEDED", "Connected to Kestrel Laptop Pro", missingCapture.detail],
+                "one block: the gold SCREEN RECORDING NEEDED eyebrow and headline, then the Screen Recording sentence -- no second eyebrow beneath it -- got: \(missingCaptureWords)"
             )
             let missingCaptureEyebrowColor = missingCaptureTexts[0].attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
             expect(
@@ -916,7 +954,7 @@ func runLauncherDesignAndOperatorTests() async {
             ).presentation(now: issuedAt)
             expect(
                 notReadyMissingCapture.eyebrow == "SCREEN RECORDING NEEDED"
-                    && notReadyMissingCapture.headline == "Screen Recording is not allowed",
+                    && notReadyMissingCapture.headline == "Screen Recording is not allowed.",
                 "before anyone is connected, a missing Screen Recording permission replaces the status card outright -- the host is not ready, and no Ready line says otherwise"
             )
             expect(
@@ -1023,7 +1061,7 @@ func runLauncherDesignAndOperatorTests() async {
                 permissions: granted
             ).presentation(now: issuedAt)
             expect(
-                waitingPresentation.headline == "Waiting for \(peerName) to finish pairing"
+                waitingPresentation.headline == "Waiting for \(peerName) to finish pairing."
                     && waitingPresentation.indicator == .waiting,
                 "an approved device that has not connected yet reads as waiting, named, not as Ready or Connected"
             )
@@ -1066,7 +1104,7 @@ func runLauncherDesignAndOperatorTests() async {
             problemStore.beginHosting(address: "100.100.0.9")
             expect(
                 problemStore.status.presentation(now: issuedAt).indicator == .idle
-                    && problemStore.status.presentation(now: issuedAt).headline == "Waiting for a machine to connect",
+                    && problemStore.status.presentation(now: issuedAt).headline == "Waiting for a machine to connect.",
                 "hosting starting successfully clears a problem reported before it"
             )
 
@@ -1340,3 +1378,4 @@ func runLauncherDesignAndOperatorTests() async {
         print("PASS: a reported problem raises the same attention icon a missing permission does, and starting hosting successfully clears it")
         print("PASS: an approved device reads as Waiting for it to finish pairing until it connects or the attempt drops")
 }
+#endif

@@ -26,15 +26,15 @@ private final class AttemptCounter: @unchecked Sendable {
 func testHostScreenSessionFlowTests() async {
     do {
         // "no list means no Host screen items": nothing offered
-        // leaves Virtual Display as the only row, selected.
+        // leaves Private Desktop as the only row, selected.
         let state = ScreenMenuPlan.items(displays: [], selectedToken: nil)
 
         expect(
-            state == [ScreenMenuItem(token: nil, title: "Virtual Display", isSelected: true)],
-            "with no hostScreenList ever received, the Screen menu offers only Virtual display"
+            state == [ScreenMenuItem(token: nil, title: "Private Desktop", isSelected: true)],
+            "with no hostScreenList ever received, the Screen menu offers only Private Desktop"
         )
 
-        print("PASS: no host-screen offer means no Host screen row, only Virtual display")
+        print("PASS: no host-screen offer means no Host screen row, only Private Desktop")
     }
 
     do {
@@ -55,7 +55,7 @@ func testHostScreenSessionFlowTests() async {
 
         expect(
             items == [
-                ScreenMenuItem(token: nil, title: "Virtual Display", isSelected: false),
+                ScreenMenuItem(token: nil, title: "Private Desktop", isSelected: false),
                 ScreenMenuItem(token: Data([0x01]), title: "Built-in Display", isSelected: false),
                 ScreenMenuItem(token: Data([0x02]), title: "External Display", isSelected: true)
             ],
@@ -96,10 +96,11 @@ func testHostScreenSessionFlowTests() async {
         expect(
             HostScreenRefusalCopy.line(reason: "a-future-reason")
                 == "That machine gave a reason this version of Sensorium does not know: "
-                    + "\u{201C}a\u{2011}future\u{2011}reason.\u{201D} Update both apps.",
+                    + "\u{201C}a\u{2011}future\u{2011}reason\u{201D}. Update both apps. "
+                    + "Trying again then asks for its screen once more.",
             "an unknown reason's remedy never promises a fresh Host screen pick this build cannot honour, "
                 + "since it does not know what went wrong -- a session canvas may not even be offered -- and "
-                + "US punctuation puts the period inside the closing quote -- got: "
+                + "the token stays separate from the sentence punctuation -- got: "
                 + "\(HostScreenRefusalCopy.line(reason: "a-future-reason"))"
         )
 
@@ -117,7 +118,7 @@ func testHostScreenSessionFlowTests() async {
         expect(!line.contains("does not know"), "this build minted the reason itself, so it is not an unknown one")
         expect(line.localizedCaseInsensitiveContains("no longer available"), "says plainly that the screen is gone")
         expect(
-            line == "The screen you chose is no longer available there.",
+            line == "The screen you chose is no longer available. Trying again asks for it once more.",
             "the one gone screen never rules out a different host screen that may still be available, and "
                 + "never names a specific recovery path the on-screen button may not offer -- got \(line)"
         )
@@ -133,9 +134,9 @@ func testHostScreenSessionFlowTests() async {
         // left waiting on a redial that will never come.
         let line = HostScreenRefusalCopy.line(reason: "host-screen-resume-refused")
         expect(
-            line == "The connection was interrupted and could not resume.",
-            "host-screen-resume-refused states the fact and leaves the recovery path to the on-screen button, "
-                + "which may or may not offer a virtual display -- got \(line)"
+            line == "The connection was interrupted and could not resume. Trying again starts a new session.",
+            "host-screen-resume-refused states the fact, then what the accent Try Again does: a new session, "
+                + "never another resume -- got \(line)"
         )
 
         print("PASS: host-screen-resume-refused steers the person to a fresh Host screen pick without repeating the host the headline names")
@@ -144,8 +145,8 @@ func testHostScreenSessionFlowTests() async {
     do {
         let line = HostScreenRefusalCopy.line(reason: "host-screen-resume-expired")
         expect(
-            line == "The connection was away too long to resume.",
-            "host-screen-resume-expired says the connection was away too long -- got \(line)"
+            line == "The connection was away too long to resume. Trying again starts a new session.",
+            "host-screen-resume-expired says the connection was away too long, then what Try Again does -- got \(line)"
         )
 
         print("PASS: host-screen-resume-expired reads as a plain sentence, not the unknown-reason default")
@@ -156,8 +157,8 @@ func testHostScreenSessionFlowTests() async {
         // case and to name the host's own toggle exactly.
         let canvasSessionActive = HostScreenRefusalCopy.line(reason: "canvas-session-active")
         expect(
-            canvasSessionActive == "That machine was already showing this machine a virtual display. That session "
-                + "has ended.",
+            canvasSessionActive == "An earlier private desktop session was still active. It has now ended. "
+                + "Trying again asks for the host screen once more.",
             "canvas-session-active must say the connection's own session ended, not just what it could not "
                 + "do -- receiving this reason is what ends it -- and never names a specific recovery path the "
                 + "on-screen button may not offer -- got \(canvasSessionActive)"
@@ -171,15 +172,44 @@ func testHostScreenSessionFlowTests() async {
         // connection" case, which cannot occur here.
         let hostScreenSessionActive = HostScreenRefusalCopy.line(reason: "host-screen-session-active")
         expect(
-            hostScreenSessionActive == "That machine was already showing this machine a host screen. That session "
-                + "has ended.",
+            hostScreenSessionActive == "An earlier host-screen session was still active. It has now ended. "
+                + "Trying again asks for the host screen once more.",
             "host-screen-session-active mirrors canvas-session-active's own wording in the opposite "
                 + "direction, since both fire on the same connection -- got \(hostScreenSessionActive)"
         )
 
+        let namedNotAllowed = HostScreenRefusalCopy.line(reason: "host-screen-not-allowed", hostLabel: "Workstation")
+        expect(
+            namedNotAllowed == "Workstation has \u{201C}Share\u{00A0}host\u{00A0}screen\u{201D} turned off for this "
+                + "machine. Someone there can turn it on. Trying again then asks for its screen.",
+            "a named host is the one that has the switch off, quoted as the host labels it, with this and that "
+                + "kept apart -- got \(namedNotAllowed)"
+        )
+        for reason in [
+            "canvas-session-active", "host-screen-not-allowed", "host-screen-presence-check-required",
+            "host-screen-presence-declined", "host-screen-presence-unanswered", "host-screen-display-unavailable",
+            "host-screen-retry-needs-person", "host-screen-resume-refused", "host-screen-resume-expired",
+            "host-screen-session-active", "host-screen-already-live", "a-future-reason"
+        ] {
+            let line = HostScreenRefusalCopy.line(reason: reason)
+            expect(
+                !line.localizedCaseInsensitiveContains("screen sharing"),
+                "\(reason) never calls the host's switch screen sharing, got \(line)"
+            )
+            expect(
+                !line.contains("Your Machines") && !line.contains("Try Again"),
+                "\(reason) holds a control name it quotes together, got \(line)"
+            )
+            expect(
+                !line.localizedCaseInsensitiveContains("virtual display"),
+                "\(reason) calls a private desktop by its one name, got \(line)"
+            )
+        }
+
         let hostScreenNotAllowed = HostScreenRefusalCopy.line(reason: "host-screen-not-allowed")
         expect(
-            hostScreenNotAllowed == "Sensorium Host on that machine has host screen turned off for this machine.",
+            hostScreenNotAllowed == "That machine has \u{201C}Share\u{00A0}host\u{00A0}screen\u{201D} turned off for "
+                + "this machine. Someone there can turn it on. Trying again then asks for its screen.",
             "host-screen-not-allowed says host screen is off for this machine, without claiming this machine "
                 + "never had it -- pairing itself may have armed it, and the person at that machine turned it off -- "
                 + "got \(hostScreenNotAllowed)"
@@ -187,25 +217,39 @@ func testHostScreenSessionFlowTests() async {
 
         let presenceCheckRequired = HostScreenRefusalCopy.line(reason: "host-screen-presence-check-required")
         expect(
-            presenceCheckRequired == "That machine needed to ask and could not.",
+            presenceCheckRequired
+                == "\u{201C}Ask\u{00A0}me\u{00A0}first\u{00A0}if\u{00A0}this\u{00A0}machine\u{00A0}is\u{00A0}in\u{00A0}use\u{201D} "
+                + "is on, but Sensorium Host on that machine could not show its prompt. Someone there can quit "
+                + "and reopen Sensorium Host. Trying again then asks once\u{00A0}more.",
             "host-screen-presence-check-required must not imply a specific person declined, since the same "
-                + "reason fires when no gate was configured or another prompt was already on screen -- "
-                + "got \(presenceCheckRequired)"
+                + "reason fires when no gate was configured or another prompt was already on screen; it opens "
+                + "on the whole quoted switch so no early break strands part of it, hands the quitting to the "
+                + "person at the host rather than the viewer, says what the accent Try Again then does, and "
+                + "keeps its last two words together -- got \(presenceCheckRequired)"
+        )
+        let namedPresenceCheckRequired = HostScreenRefusalCopy.line(
+            reason: "host-screen-presence-check-required", hostLabel: "Kestrel Laptop-2"
+        )
+        expect(
+            namedPresenceCheckRequired.contains("Sensorium Host on Kestrel\u{00A0}Laptop\u{2011}2 could not show its prompt."),
+            "a named host is where Sensorium Host could not show its prompt, held whole -- got "
+                + "\(namedPresenceCheckRequired)"
         )
 
         let presenceDeclined = HostScreenRefusalCopy.line(reason: "host-screen-presence-declined")
         expect(
             presenceDeclined == "The person at that machine chose not to share its screen this time. "
-                + "They will be asked again when you connect from Your Machines.",
+                + "Trying again asks them once more.",
             "host-screen-presence-declined must say plainly that a person declined, and point at the real "
                 + "path back rather than an empty promise to retry -- got \(presenceDeclined)"
         )
 
         let presenceUnanswered = HostScreenRefusalCopy.line(reason: "host-screen-presence-unanswered")
         expect(
-            presenceUnanswered == "No one at that machine answered the request within thirty seconds.",
+            presenceUnanswered == "No one at that machine answered the request within thirty seconds. "
+                + "Trying again asks once more.",
             "host-screen-presence-unanswered must say the window closed with no answer, not that anyone "
-                + "declined -- got \(presenceUnanswered)"
+                + "declined, then what the accent Try Again does -- got \(presenceUnanswered)"
         )
 
         print("PASS: canvas-session-active, host-screen-session-active, host-screen-not-allowed, "
@@ -225,7 +269,7 @@ func testHostScreenSessionFlowTests() async {
         expect(
             alreadyLive == "That machine still shows an earlier session as live. If "
                 + "another window here is showing its screen, use that one. Otherwise it clears within "
-                + "thirty seconds \u{2014} connect again from Your Machines then.",
+                + "thirty seconds, and trying again then asks for the screen.",
             "host-screen-already-live states the fact and the one real alternate cause, pointing at the real "
                 + "path back rather than an empty promise to retry -- got \(alreadyLive)"
         )
@@ -322,7 +366,7 @@ func testHostScreenSessionFlowTests() async {
             displayIdentity: "00000610-0000a038"
         )
         let external = HostScreenListEntry(
-            opaqueToken: Data([0x02]), label: "LS27A800U",
+            opaqueToken: Data([0x02]), label: "Desk Monitor",
             logicalWidth: 2560, logicalHeight: 1440, backingScale: 1.0, isBuiltin: false,
             displayIdentity: streamingIdentity
         )
@@ -356,12 +400,12 @@ func testHostScreenSessionFlowTests() async {
 
         expect(
             menu == [
-                ScreenMenuItem(token: nil, title: "Virtual Display", isSelected: false),
+                ScreenMenuItem(token: nil, title: "Private Desktop", isSelected: false),
                 ScreenMenuItem(token: Data([0x01]), title: "Built-in Display", isSelected: false),
-                ScreenMenuItem(token: Data([0x02]), title: "LS27A800U", isSelected: true)
+                ScreenMenuItem(token: Data([0x02]), title: "Desk Monitor", isSelected: true)
             ],
             "a direct host-screen connect's own offer must list every offered screen, with the streaming one "
-                + "selected and Virtual Display unselected -- got \(menu)"
+                + "selected and Private Desktop unselected -- got \(menu)"
         )
 
         print("PASS: a direct host-screen connect carries its own offer, so the Screen menu lists every screen "
@@ -546,7 +590,7 @@ func testHostScreenSessionFlowTests() async {
     do {
         let retryNeedsPerson = HostScreenRefusalCopy.line(reason: "host-screen-retry-needs-person")
         expect(
-            retryNeedsPerson == "The connection dropped before the screen came up. Connect again to ask for it.",
+            retryNeedsPerson == "The connection dropped before the screen came up. Trying again requests the screen once more.",
             "host-screen-retry-needs-person asks the person at this machine, not the one at the host -- "
                 + "got \(retryNeedsPerson)"
         )
@@ -660,7 +704,7 @@ func testHostScreenSessionFlowTests() async {
             "the far corner of a 2560x1440 real display maps to (2560, 1440), not the 1920x1200 preset -- got \(hostScreenCorner)"
         )
 
-        // Returning to Virtual display restores the canvas preset --
+        // Returning to Private Desktop restores the canvas preset --
         // design's "a session streams exactly one of two targets."
         await viewport.updateMapper(geometry: .sessionCanvasDefault)
         await viewport.setViewportSize(width: 1920, height: 1200)
@@ -670,7 +714,7 @@ func testHostScreenSessionFlowTests() async {
             "returning to the virtual display maps the far corner back onto the 1920x1200 preset -- got \(canvasCorner)"
         )
 
-        print("PASS: a host-screen connect's own geometry maps pointer input, and returning to Virtual display restores the preset")
+        print("PASS: a host-screen connect's own geometry maps pointer input, and returning to Private Desktop restores the preset")
     }
 
     do {

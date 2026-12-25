@@ -56,6 +56,19 @@ public enum WaylandKeyDestination: Equatable, Sendable {
 /// it held there.
 public struct WaylandForwardedKeys: Equatable, Sendable {
     private var held: Set<UInt32> = []
+    private var consumedEscape = false
+
+    mutating func consumeEscape(isDown: Bool, allowsClosing: Bool, chrome: inout SessionChromeState) -> Bool {
+        // A press already sent to the host owns its repeats until release.
+        guard !held.contains(1) else { return false }
+        if consumedEscape {
+            if !isDown { consumedEscape = false }
+            return true
+        }
+        guard isDown, allowsClosing, chrome.escapePressed() else { return false }
+        consumedEscape = true
+        return true
+    }
 
     public init() {}
 
@@ -70,10 +83,17 @@ public struct WaylandForwardedKeys: Equatable, Sendable {
         held.remove(code) != nil
     }
 
+    mutating func takeConsumedEscapeRelease(evdev code: UInt32) -> Bool {
+        guard code == 1, consumedEscape else { return false }
+        consumedEscape = false
+        return true
+    }
+
     /// The far machine let go of everything, as it does when the keyboard
     /// leaves the window.
     public mutating func removeAll() {
         held.removeAll()
+        consumedEscape = false
     }
 }
 
@@ -97,6 +117,31 @@ public enum WaylandKeyPath {
         return destination(evdev: evdev, isDown: isDown, keyboard: keyboard, menu: menu, forwarded: &none)
     }
 
+    /// Escape closes eligible chrome before any host input is considered.
+    /// Its repeat and release stay local even after the strip has closed.
+    @MainActor
+    public static func destination(
+        evdev: UInt32,
+        isDown: Bool,
+        keyboard: WaylandKeyTranslating?,
+        menu: WaylandSessionMenuKeys?,
+        forwarded: inout WaylandForwardedKeys,
+        chrome: inout SessionChromeState
+    ) -> WaylandKeyDestination {
+        if !isDown, let release = forwardedRelease(evdev: evdev, keyboard: keyboard, forwarded: &forwarded) {
+            return release
+        }
+        guard let keyboard, let event = keyboard.key(evdev: evdev, isDown: isDown) else { return .dropped }
+        if evdev == 1, case let .key(_, _, modifiers, _) = event,
+           forwarded.consumeEscape(isDown: isDown, allowsClosing: modifiers.isEmpty, chrome: &chrome) {
+            return .dropped
+        }
+        return destination(
+            event: event, evdev: evdev, isDown: isDown, keyboard: keyboard, menu: menu,
+            allowsShortcutStrip: chrome.strip.isAvailable
+        )
+    }
+
     /// The same order, after the one rule that comes before it: the release
     /// of a key the far machine saw pressed goes to the far machine.
     @MainActor
@@ -113,7 +158,15 @@ public enum WaylandKeyPath {
         guard let keyboard, let event = keyboard.key(evdev: evdev, isDown: isDown) else {
             return .dropped
         }
-        let destination = destination(for: event)
+        return destination(event: event, evdev: evdev, isDown: isDown, keyboard: keyboard, menu: menu)
+    }
+
+    @MainActor
+    private static func destination(
+        event: CanvasSurfaceEvent, evdev: UInt32, isDown: Bool,
+        keyboard: any WaylandKeyTranslating, menu: WaylandSessionMenuKeys?, allowsShortcutStrip: Bool = true
+    ) -> WaylandKeyDestination {
+        let destination = destination(for: event, allowsShortcutStrip: allowsShortcutStrip)
         guard case let .key(keyCode, _, modifiers, _) = event,
               destination != .shortcutStrip(isDown: isDown),
               let menu, let key = keyboard.character(evdev: evdev),
@@ -128,32 +181,33 @@ public enum WaylandKeyPath {
         return .menuCommand(command, isDown: isDown)
     }
 
-    /// Where the release of this key goes if the far machine saw it pressed,
-    /// and nil if it did not. Asked on its own by a window whose open menu
-    /// takes every other key.
+    /// Settles host-owned and locally consumed releases even while an open
+    /// menu takes the other keys. Returns nil for an untracked release.
     @MainActor
     public static func forwardedRelease(
         evdev: UInt32,
         keyboard: WaylandKeyTranslating?,
         forwarded: inout WaylandForwardedKeys
     ) -> WaylandKeyDestination? {
-        guard forwarded.takeRelease(evdev: evdev) else { return nil }
+        let wasForwarded = forwarded.takeRelease(evdev: evdev)
+        let wasConsumed = forwarded.takeConsumedEscapeRelease(evdev: evdev)
+        guard wasForwarded || wasConsumed else { return nil }
         // The keyboard is told even when the far machine is not, so its
         // record of what is held stays true.
         guard let event = keyboard?.key(evdev: evdev, isDown: false) else { return .dropped }
-        return .canvas(event)
+        return wasForwarded ? .canvas(event) : .dropped
     }
 
     /// The same decision for an event the window already has in hand: a key
     /// repeat the viewer itself generated, or a modifier change.
-    public static func destination(for event: CanvasSurfaceEvent) -> WaylandKeyDestination {
+    public static func destination(for event: CanvasSurfaceEvent, allowsShortcutStrip: Bool = true) -> WaylandKeyDestination {
         guard case let .key(keyCode, isDown, modifiers, _) = event else {
             return .canvas(event)
         }
         let chord = KeyChord(keyCode: keyCode, modifiers: modifiers)
         // The strip's chord belongs to the machine the person is sitting at
         // rather than the one being worked on, and is never forwarded.
-        if chord == SystemShortcutCatalog.shortcutStripToggle {
+        if allowsShortcutStrip && chord == SystemShortcutCatalog.shortcutStripToggle {
             return .shortcutStrip(isDown: isDown)
         }
         if chord == SystemShortcutCatalog.escapeGesture

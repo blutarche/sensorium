@@ -22,7 +22,7 @@ func menuBarFixtureState() -> ViewerMenuBarState {
         ]),
         screen: ScreenMenuState(
             items: [
-                ScreenMenuItem(token: nil, title: "Virtual Display", isSelected: false),
+                ScreenMenuItem(token: nil, title: "Private Desktop", isSelected: false),
                 ScreenMenuItem(token: studio, title: "Studio Display", isSelected: true),
                 ScreenMenuItem(token: side, title: "Side Display", isSelected: false)
             ],
@@ -32,7 +32,7 @@ func menuBarFixtureState() -> ViewerMenuBarState {
             ]),
             startWith: StartWithMenuState(title: "Start With", items: [
                 StartWithMenuItem(target: .hostScreenWhenOffered, title: "Last Used", isSelected: true, isEnabled: true),
-                StartWithMenuItem(target: .virtualDisplay, title: "Virtual Display", isSelected: false, isEnabled: false)
+                StartWithMenuItem(target: .virtualDisplay, title: "Private Desktop", isSelected: false, isEnabled: false)
             ])
         ),
         isPointerCaptured: true,
@@ -58,11 +58,11 @@ func testViewerMenuUpdateItemsTests() {
         !withoutUpdater.contains { $0.command == .checkForUpdates || $0.command == .toggleAutomaticUpdates },
         "with no updater there are no update items"
     )
-    expect(withoutUpdater.map(\.title).prefix(3) == ["About Sensorium", "", "Your Machines\u{2026}"], "and the app menu reads as before")
+    expect(withoutUpdater.filter { $0.title != "Appearance" }.map(\.title).prefix(3) == ["About Sensorium", "", "Your Machines\u{2026}"], "and the app menu reads as before")
 
     let on = appMenu(true)
     expect(
-        on.map(\.title).prefix(5) == [
+        on.filter { $0.title != "Appearance" }.map(\.title).prefix(5) == [
             "About Sensorium", "Check for Updates\u{2026}", "Check for Updates Automatically", "", "Your Machines\u{2026}"
         ],
         "the update items follow About, got \(on.map(\.title))"
@@ -100,7 +100,7 @@ func testViewerMenuBarModelTests() {
         "Edit's enablement is left to whichever field has focus, on both platforms"
     )
     expect(
-        rows.filter { $0.title.hasPrefix("Escape back to this machine") }.map(\.isEnabled) == [false],
+        rows.filter { $0.title.hasPrefix("Escape Back to This Machine") }.map(\.isEnabled) == [false],
         "Help states the escape gesture, never clickable"
     )
     expect(

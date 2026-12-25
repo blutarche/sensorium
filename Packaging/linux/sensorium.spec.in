@@ -1,6 +1,4 @@
-# The Fedora package for the Sensorium viewer. There is no Linux host, so
-# this builds one binary and installs it with its desktop entry, its metainfo
-# and its icons.
+# The Fedora package for the Sensorium viewer.
 #
 # @VERSION@ is replaced by Scripts/package-linux.sh, which reads the VERSION
 # file at the repository root. Nothing else generates this file.
@@ -39,13 +37,13 @@ Recommends:     mesa-va-drivers-freeworld
 
 %description
 Sensorium is a private remote workstation for two machines. You sit at this
-one, the viewer, and work on a virtual display the other machine creates for
-you. With permission granted at that machine, you can also see and control
-one of its real screens.
+one, the viewer, and see and control the screen of the other machine once the
+two are paired. If the person at that machine offers a private desktop, you
+can work on that instead.
 
 The two machines talk directly over their own Tailscale tailnet. There is no
 account, no relay, no telemetry and no command line. This package is the
-viewer; the machine being worked on runs macOS.
+viewer you use to connect to Sensorium Host.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -58,7 +56,7 @@ viewer; the machine being worked on runs macOS.
 # rpmbuild sets CC to gcc, but SwiftPM's C targets require Clang's module-map
 # flags. Let the Swift toolchain choose its bundled compiler.
 unset CC CXX
-swift build -c release --product Sensorium
+swift build -c release --product Sensorium -Xcc '-DSENSORIUM_BUILD_VERSION="%{version}"'
 
 %install
 install -D -p -m 0755 .build/release/Sensorium %{buildroot}%{_bindir}/Sensorium

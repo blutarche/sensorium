@@ -1,5 +1,6 @@
 #if canImport(CWayland) && canImport(CEGL) && canImport(CAVCodec) && canImport(CCairo) && canImport(CGtk4)
 import CWayland
+import CGtk4
 import Foundation
 import SensoriumCore
 
@@ -31,6 +32,7 @@ struct WaylandSessionChrome {
     /// for a subsurface, and what a hit test needs.
     var overlayPointerX: Double = 0
     var overlayPointerY: Double = 0
+    var diagnosticsViewport = DiagnosticsViewport(contentHeight: 0, viewportHeight: 0)
     var overlays: [WaylandOverlayKind: WaylandOverlaySurface] = [:]
     /// The band a pinned strip has taken off the top of the window, in the
     /// logical units a pointer position is reported in. The picture and
@@ -38,9 +40,11 @@ struct WaylandSessionChrome {
     var videoTopInset: Double = 0
     /// Whether the overlays are committing with the picture across a resize.
     var syncGate = WaylandOverlaySyncGate()
-    /// The host this session is working on, as every strip tooltip and every
-    /// confirmation names it.
+    /// The host named by strip confirmations and the tooltips Cairo draws
+    /// after the pointer rests on one item for half a second.
     var hostName = ""
+    var deadlineTimerID: UInt32 = 0
+    var scheduledDeadline: TimeInterval?
     var hasShown = false
     /// Whether the painted menu bar is up, which full screen decides.
     var menuBar = SessionMenuBarVisibility()
@@ -144,6 +148,11 @@ extension WaylandSessionWindow: SessionWindowChrome {
         refreshSessionControls()
     }
 
+    public func updateMacOSShortcutsAvailable(_ available: Bool) {
+        chrome.state.setMacOSShortcutsAvailable(available)
+        relayoutChrome()
+    }
+
     public func updateScreenMenu(displays: [HostScreenListEntry], selectedToken: Data?, canvasAvailable: Bool) {
         chrome.state.controls.hostScreens = displays
         chrome.state.controls.selectedScreenToken = selectedToken
@@ -223,6 +232,11 @@ extension WaylandSessionWindow: SessionWindowChrome {
     }
 
     func tearDownChrome() {
+        if chrome.deadlineTimerID != 0 {
+            g_source_remove(chrome.deadlineTimerID)
+            chrome.deadlineTimerID = 0
+            chrome.scheduledDeadline = nil
+        }
         closeMenuPopups(from: 0)
         for overlay in chrome.overlays.values {
             overlay.tearDown()
@@ -234,6 +248,7 @@ extension WaylandSessionWindow: SessionWindowChrome {
     /// One pass, so an overlay can never be left drawn at a size the window
     /// no longer has.
     func relayoutChrome() {
+        defer { scheduleChromeDeadline() }
         guard !chrome.overlays.isEmpty else { return }
         let size = logicalSize
         let scale = surfaceScale
@@ -273,7 +288,8 @@ extension WaylandSessionWindow: SessionWindowChrome {
                 windowWidth: size.width,
                 windowHeight: size.height - barTop,
                 contentWidth: measured.width,
-                contentHeight: measured.height
+                contentHeight: measured.height,
+                leadingKeepClear: state.isDiagnosticsVisible ? SessionHUDClearance.keepClear : 0
             ).offset(y: barTop)
             place(.statusPanel, at: rect, scale: scale) { context, bounds in
                 SessionChromePainter.drawStatusPanel(status: status, in: context, bounds: bounds)
@@ -299,16 +315,26 @@ extension WaylandSessionWindow: SessionWindowChrome {
 
         if state.isDiagnosticsVisible {
             let blocks = state.diagnosticsBlocks
-            let measured = SessionChromePainter.diagnosticsSize(blocks: blocks)
+            let width = min(SessionChromePainter.diagnosticsWidth, max(0, size.width - WaylandOverlayLayout.diagnosticsMargin * 2))
+            let measured = SessionChromePainter.diagnosticsSize(blocks: blocks, width: width)
             let rect = WaylandOverlayLayout.diagnosticsHUD(
                 windowWidth: size.width,
+                windowHeight: size.height,
                 contentWidth: measured.width,
                 contentHeight: measured.height,
                 topInset: topInset
             )
+            chrome.diagnosticsViewport = DiagnosticsViewport(
+                contentHeight: measured.height, viewportHeight: rect.height, offset: chrome.diagnosticsViewport.offset
+            )
+            let offset = chrome.diagnosticsViewport.offset
             let isFlagged = state.telemetry?.isAttentionWorthy ?? false
-            place(.diagnostics, at: rect, scale: scale) { context, bounds in
-                SessionChromePainter.drawDiagnostics(blocks: blocks, in: context, bounds: bounds, isFlagged: isFlagged)
+            if rect.width > 0, rect.height > 0 {
+                place(.diagnostics, at: rect, scale: scale) { context, bounds in
+                    SessionChromePainter.drawDiagnostics(blocks: blocks, in: context, bounds: bounds, isFlagged: isFlagged, scrollOffset: offset)
+                }
+            } else {
+                chrome.overlays[.diagnostics]?.hide()
             }
         } else {
             chrome.overlays[.diagnostics]?.hide()
@@ -347,6 +373,16 @@ extension WaylandSessionWindow: SessionWindowChrome {
             }
         } else {
             chrome.overlays[.stripHandle]?.hide()
+        }
+
+        if let tooltip = SessionChromePainter.stripTooltipLayout(
+            state: state, hostName: chrome.hostName, windowWidth: size.width, windowHeight: size.height, barTop: barTop
+        ) {
+            place(.stripTooltip, at: tooltip.rect, scale: scale) { context, bounds in
+                SessionChromePainter.drawTooltip(text: tooltip.text, in: context, bounds: bounds)
+            }
+        } else {
+            chrome.overlays[.stripTooltip]?.hide()
         }
 
         if chrome.menuBar.isVisible {
@@ -596,16 +632,20 @@ extension WaylandSessionWindow: SessionWindowChrome {
             // pointer being on it is no longer true.
             chrome.state.pointerOverStrip(false, now: chromeNow())
             chrome.state.pointerOverHandle(false, now: chromeNow())
+            chrome.state.pointerRests(onTooltipTarget: nil, now: chromeNow())
             relayoutChrome()
             return false
         }
         chrome.overlayPointerX = x
         chrome.overlayPointerY = y
         setStripHover(kind, isOver: true)
+        updateStripTooltipTarget(kind)
         return true
     }
 
     func chromePointerLeft(surface: OpaquePointer?) {
+        chrome.state.pointerRests(onTooltipTarget: nil, now: chromeNow())
+        relayoutChrome()
         guard let kind = overlayKind(for: surface) else { return }
         setStripHover(kind, isOver: false)
     }
@@ -619,6 +659,14 @@ extension WaylandSessionWindow: SessionWindowChrome {
         }
         chrome.overlayPointerX = x
         chrome.overlayPointerY = y
+        if overlayKind(for: surface) == .shortcutStrip {
+            // The handle's spot is part of the strip's surface while the strip
+            // is open, so only motion can say whether the pointer is on it.
+            let before = chrome.state.strip.visibility
+            chrome.state.pointerOnStrip(isOnHandleSpot: isPointerOnHandleSpot(), now: chromeNow())
+            if chrome.state.strip.visibility != before { relayoutChrome() }
+        }
+        updateStripTooltipTarget(overlayKind(for: surface))
         _ = menuPointerMoved(surface: surface, x: x, y: y)
         return true
     }
@@ -635,6 +683,8 @@ extension WaylandSessionWindow: SessionWindowChrome {
     /// A press the policy already decided is the chrome's. Which control it
     /// landed on is decided by the same layout that drew them.
     func chromePressed(surface: OpaquePointer?, button: CanvasPointerButton) {
+        chrome.state.stripPointerPressed()
+        relayoutChrome()
         guard !menuPressed(surface: surface, button: button) else { return }
         guard button == .left, let kind = overlayKind(for: surface) else { return }
         switch kind {
@@ -649,19 +699,30 @@ extension WaylandSessionWindow: SessionWindowChrome {
             pressNotice()
         case .diagnostics:
             pressDiagnostics()
-        case .canvasScrim, .menuBar:
+        case .canvasScrim, .menuBar, .stripTooltip:
             break
         }
+    }
+
+    func scrollDiagnostics(_ event: CanvasSurfaceEvent, surface: OpaquePointer?) -> Bool {
+        guard case let .scrolled(_, deltaY, _, _, _, _, _, _) = event,
+              chrome.diagnosticsViewport.consumeScroll(
+                deltaY: deltaY, isOverDiagnostics: overlayKind(for: surface) == .diagnostics
+              ) else { return false }
+        relayoutChrome()
+        return true
     }
 
     /// Opens a link only when the press lands on its own text, laid out by
     /// the same drawing that put it there.
     private func pressDiagnostics() {
         guard let rect = chrome.overlays[.diagnostics]?.rect else { return }
-        let local = ViewerChromeRect(x: 0, y: 0, width: rect.width, height: rect.height)
+        let local = ViewerChromeRect(x: 0, y: 0, width: rect.width, height: chrome.diagnosticsViewport.contentHeight)
         let layouts = SessionChromePainter.diagnosticsLinkLayouts(blocks: chrome.state.diagnosticsBlocks, bounds: local)
-        guard let link = SessionHUDLinkHitTest.link(
-            atX: chrome.overlayPointerX, y: chrome.overlayPointerY, in: layouts
+        guard SessionChromePainter.diagnosticsReadingsContain(y: chrome.overlayPointerY, panelHeight: rect.height),
+              let contentY = chrome.diagnosticsViewport.contentY(atViewportY: chrome.overlayPointerY),
+              let link = SessionHUDLinkHitTest.link(
+            atX: chrome.overlayPointerX, y: contentY, in: layouts
         ) else {
             return
         }
@@ -731,17 +792,88 @@ extension WaylandSessionWindow: SessionWindowChrome {
         }
     }
 
+    private func scheduleChromeDeadline() {
+        let deadline = chrome.state.nextDeadline
+        guard chrome.scheduledDeadline != deadline else { return }
+        if chrome.deadlineTimerID != 0 {
+            g_source_remove(chrome.deadlineTimerID)
+            chrome.deadlineTimerID = 0
+        }
+        chrome.scheduledDeadline = deadline
+        guard let deadline else { return }
+        let milliseconds = max(1, ceil((deadline - chromeNow()) * 1_000))
+        chrome.deadlineTimerID = g_timeout_add(
+            UInt32(min(milliseconds, Double(UInt32.max))),
+            { data in
+                guard let data else { return 0 }
+                let window = Unmanaged<WaylandSessionWindow>.fromOpaque(data).takeUnretainedValue()
+                MainActor.assumeIsolated {
+                    window.chrome.deadlineTimerID = 0
+                    window.chrome.scheduledDeadline = nil
+                    window.serviceChrome()
+                    window.scheduleChromeDeadline()
+                    // Subsurface positions take effect on a parent commit,
+                    // even when the video has no new frame to present.
+                    if !window.chrome.syncGate.isSynchronised, let surface = window.surface {
+                        wl_surface_commit(surface)
+                    }
+                    wl_display_flush(window.display)
+                }
+                return 0
+            },
+            Unmanaged.passUnretained(self).toOpaque()
+        )
+    }
+
+    private func updateStripTooltipTarget(_ kind: WaylandOverlayKind?) {
+        let before = chrome.state.stripTooltip
+        let target: ShortcutStripTooltipTarget?
+        switch kind {
+        case .stripHandle:
+            target = .handle
+        case .shortcutStrip:
+            target = SessionChromePainter.stripTooltipTarget(
+                atX: chrome.overlayPointerX, y: chrome.overlayPointerY,
+                visibility: chrome.state.strip.visibility, hostName: chrome.hostName,
+                width: chrome.overlays[.shortcutStrip]?.rect?.width ?? 0
+            )
+        default:
+            target = nil
+        }
+        chrome.state.pointerRests(onTooltipTarget: target, now: chromeNow())
+        if chrome.state.stripTooltip != before { relayoutChrome() }
+        scheduleChromeDeadline()
+    }
+
     private func setStripHover(_ kind: WaylandOverlayKind, isOver: Bool) {
         let now = chromeNow()
         switch kind {
         case .stripHandle:
             chrome.state.pointerOverHandle(isOver, now: now)
         case .shortcutStrip:
-            chrome.state.pointerOverStrip(isOver, now: now)
-        case .statusPanel, .notice, .diagnostics, .canvasScrim, .menuBar:
+            if isOver {
+                chrome.state.pointerOnStrip(isOnHandleSpot: isPointerOnHandleSpot(), now: now)
+            } else {
+                chrome.state.pointerLeftStrip(now: now)
+            }
+        case .statusPanel, .notice, .diagnostics, .canvasScrim, .menuBar, .stripTooltip:
             return
         }
         relayoutChrome()
+    }
+
+    /// Whether the pointer, which is on the strip's surface, is on the spot the
+    /// handle takes while the strip is closed.
+    private func isPointerOnHandleSpot() -> Bool {
+        guard let strip = chrome.overlays[.shortcutStrip]?.rect else { return false }
+        return WaylandOverlayLayout.isOnStripHandleSpot(
+            x: strip.x + chrome.overlayPointerX,
+            y: strip.y + chrome.overlayPointerY,
+            windowWidth: logicalSize.width,
+            handleWidth: SessionChromePainter.handleWidth,
+            handleHeight: SessionChromePainter.handleHeight,
+            barTop: chrome.menuBar.contentTop
+        )
     }
 
     private func overlayKind(for surface: OpaquePointer?) -> WaylandOverlayKind? {
@@ -803,7 +935,8 @@ extension WaylandSessionWindow: SessionWindowChrome {
                 subcompositor: subcompositor,
                 parent: surface,
                 shm: shm,
-                viewporter: viewporter
+                viewporter: viewporter,
+                acceptsInput: kind != .stripTooltip
             ) else {
                 continue
             }

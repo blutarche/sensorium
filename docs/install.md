@@ -61,23 +61,23 @@ A signed release built with an Apple Team ID would keep the grants across rebuil
 1. Open `Sensorium Host.app`.
 2. Its window names any setting it still needs. Click the button it shows, and grant that permission in System Settings.
 
-See [macOS permissions](macos-permissions.md) for what each permission is for, and why macOS can ask again after a rebuild or a restart.
+See [macOS permissions](macos-permissions.md) for what each permission is for, and how signing and capture consent affect permission prompts.
 
 ## Pair the two apps
 
-1. On the host machine, in `Sensorium Host.app`, click **Show pairing code**. It shows a temporary six-digit code.
-2. On the machine you work from, open `Sensorium.app`. Pick the host from the tailnet list, or click **Enter Address Manually…** if it is not listed.
-3. Type the six-digit code shown on the host.
+1. On the host machine, in `Sensorium Host.app`, click **Show Pairing Code**. It shows a temporary six-digit code.
+2. On the machine you work from, open `Sensorium.app`. Click **Add a Machine**. Pick the host from the tailnet list, or click **Enter Address Manually…** if it is not listed.
+3. Type the six-digit code shown on the host, then click **Pair**.
 
 ## Start a session
 
-1. Once paired, `Sensorium.app` shows a ready state naming the host.
-2. Press Connect to start a session. The session window opens, named after the host.
-3. Its Stop control, or quitting the app, ends the session at once and releases anything the session was holding.
+1. Pairing connects at once. The host joins the list in **Your Machines**, and the session window opens, named after the host.
+2. Next time, click the host in **Your Machines** to start a session.
+3. Quitting `Sensorium.app`, or closing the session window, ends the session at once and releases anything the session was holding. **Stop** in `Sensorium Host.app` ends it from the host.
 
 ## Linux (Fedora 44, KDE Plasma on Wayland)
 
-On Linux, Sensorium is the viewer only. The host runs on macOS.
+### Viewer
 
 1. Download `sensorium-<version>-1.fc44.x86_64.rpm` from the release page. A
    `.sha256` file is published beside it. The package is not signed, so the
@@ -94,14 +94,39 @@ On Linux, Sensorium is the viewer only. The host runs on macOS.
    it, and sign in. The viewer and the host have to be on the same tailnet.
 5. Launch Sensorium from the application menu. The first window is the list of
    machines this one is paired with.
-6. Pair with the host exactly as above: **Show pairing code** on the host, then
-   pick the host in the viewer's list and type the six-digit code.
+6. Pair with the host exactly as above: **Show Pairing Code** on the host, then
+   **Add a Machine** in the viewer, pick the host in its list and type the
+   six-digit code.
 
 The RPM is the only Linux package. Flatpak, AppImage and Debian packages are
 out of scope.
 
 Known limitation: KWin keeps Meta+L for its own lock screen, so that one
 shortcut never reaches the host.
+
+### Host
+
+The Fedora host is available as a local build. On Fedora 44, run
+`sh Scripts/package-linux.sh --host` from a Git checkout with the build
+requirements listed in `Packaging/linux/sensorium-host.spec.in`. Open the
+`sensorium-host` RPM under `Artifacts/` in Discover and install it.
+
+1. Sign in to KDE Plasma on Wayland and join the same Tailscale network as the
+   viewer. Open **Sensorium Host** from the application menu.
+2. Click **Allow Screen Sharing** and approve access in KDE's remote
+   control dialog.
+3. Click **Show Pairing Code**, then enter the six digits in the viewer's
+   **Add a Machine** flow.
+
+Pick a physical monitor from the viewer's **Screen** menu. Each session
+shows one monitor at a time. If you granted access with an earlier
+Sensorium build, use **Update Screen Sharing…** in Sensorium Host while
+it is idle and approve access again to enable individual monitors. The
+badge on the host names the connected machine and includes a **Stop** button. Use
+**Open at login** to start the host after signing in, or **Quit Sensorium
+Host** to stop hosting. The Fedora host requires Tailscale and a graphical
+login. Lock-screen capture and input remain unverified on a physical
+Plasma desktop.
 
 ### Faster video on Fedora
 

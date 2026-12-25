@@ -179,8 +179,12 @@ public final class WaylandSessionWindow:
     /// back by the time this runs.
     public var onReleaseToLocalMachine: (() -> Void)?
     /// The app menu's own items, which act beyond this window: About, Your
-    /// Machines, Hide and Quit.
+    /// Machines, Hide, Quit and the two update items.
     public var onMenuCommand: ((ViewerMenuCommand) -> Void)?
+    /// Whether automatic update checks are on, read each time the menus are
+    /// built. Nil, and no update items, in a build that does not update
+    /// itself.
+    public var checksForUpdatesAutomatically: (() -> Bool?)?
     /// Decides, with `SystemShortcutRouter`, which menu chords reach the host
     /// rather than the menu.
     public var shortcutMode: SystemShortcutMode = .default
@@ -991,8 +995,14 @@ public final class WaylandSessionWindow:
             isDown: isDown,
             keyboard: keyboardState,
             menu: menuKeys,
-            forwarded: &forwardedKeys
+            forwarded: &forwardedKeys,
+            chrome: &chrome.state
         )
+        if destination == .dropped {
+            cancelKeyRepeat()
+            keyRepeat.focusLost()
+            relayoutChrome()
+        }
         if apply(destination), isDown {
             forwardedKeys.noteForwarded(evdev: evdev)
         }
@@ -1035,7 +1045,9 @@ public final class WaylandSessionWindow:
 
     /// The menus as they stand for this window now.
     public var menuBarState: ViewerMenuBarState {
-        chrome.state.controls.menuBarState(isPointerCaptured: isPointerCaptured, isFullscreen: isFullscreen)
+        var state = chrome.state.controls.menuBarState(isPointerCaptured: isPointerCaptured, isFullscreen: isFullscreen)
+        state.checksForUpdatesAutomatically = checksForUpdatesAutomatically?()
+        return state
     }
 
     private var menuKeys: WaylandSessionMenuKeys {
@@ -1114,7 +1126,10 @@ public final class WaylandSessionWindow:
     private func fireKeyRepeat() -> gboolean {
         repeatTimerID = 0
         guard let due = keyRepeat.fire() else { return 0 }
-        let destination = WaylandKeyPath.destination(evdev: due.key, isDown: true, keyboard: keyboardState, menu: menuKeys)
+        let destination = WaylandKeyPath.destination(
+            evdev: due.key, isDown: true, keyboard: keyboardState, menu: menuKeys,
+            forwarded: &forwardedKeys, chrome: &chrome.state
+        )
         // A key with nowhere to go stops repeating rather than repeating
         // into nothing.
         guard destination != .dropped else { return 0 }
@@ -1219,7 +1234,9 @@ public final class WaylandSessionWindow:
 
     fileprivate func handlePointerFrame() {
         let isOverChrome = chromeContainsPointer(surface: pointerSurface)
-        guard let event = scroll.frame(x: pointerX, y: pointerY, isOverChrome: isOverChrome) else { return }
+        guard let event = scroll.frame(x: pointerX, y: pointerY) else { return }
+        if scrollDiagnostics(event, surface: pointerSurface) { return }
+        guard !isOverChrome else { return }
         route(event)
     }
 

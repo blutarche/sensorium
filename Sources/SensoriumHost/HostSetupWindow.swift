@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+import SensoriumCore
 import Foundation
 
 /// The host's one window. Nothing here is configured, opening the app is
@@ -33,6 +35,10 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
     private let tailscaleAppURLLookup: @MainActor () -> URL?
     private let onOpenTailscaleApp: @MainActor (URL) -> Void
     private let root = NSStackView()
+    /// Holds `root` at the window's width; `resizeToFit()` sets its height to
+    /// the content's, and `scrollView` shows as much of it as the window has.
+    private let document = FlippedDocumentView()
+    private let scrollView = NSScrollView()
     private let panel = HostOperatorPanelView()
     private let stopButton = NSButton()
     private let permissionButton = NSButton()
@@ -68,6 +74,10 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
     /// of its own screens. Reflects the stored setting, which is off unless
     /// the person here turned it on.
     private let privateDesktopCheckbox = NSButton(checkboxWithTitle: "Offer a private desktop", target: nil, action: nil)
+    /// Why this machine cannot make a private desktop, when the launch probe
+    /// found that it cannot. A warning, not a problem: hosting goes on, so
+    /// the status card above does not mention it.
+    private let privateDesktopUnavailableLabel = NSTextField(labelWithString: "")
     private let privateDesktopExplanationLabel = NSTextField(
         labelWithString: "Lets a viewer open a separate desktop that isn\u{2019}t shown on this machine\u{2019}s screens."
     )
@@ -89,6 +99,8 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
     private var countdownTicker: Timer?
 
     private static let windowWidth: CGFloat = 360
+    /// The width every section is laid out at, inside the window's side insets.
+    private static let contentWidth: CGFloat = windowWidth - CanvasDesign.Space.xl * 2
     private static let tailscaleDownloadURL = URL(string: "https://tailscale.com/download")!
 
     public init(
@@ -154,28 +166,42 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         self.onToggleAutomaticUpdates = onToggleAutomaticUpdates
         self.now = now
         self.status = status
+        pairedMachines.columnWidth = Self.contentWidth
         pairedMachines.onToggleSharing = onToggleSharing
         pairedMachines.onRemovePairedDevice = onRemovePairedDevice
         pairedMachines.onToggleAskFirst = onToggleAskFirst
-        let presentRename = presentRenamePrompt ?? { window, currentName, onRename in
-            PairedMachineRenameSheet.present(on: window, currentName: currentName, onRename: onRename)
-        }
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: Self.windowWidth, height: 420),
-            styleMask: [.titled, .closable],
+            styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         super.init()
 
         window.title = "Sensorium Host"
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = nil
         window.backgroundColor = CanvasDesign.chromeBg.nsColor
         window.isReleasedWhenClosed = false
+        // Vertical resizing only: the width is the one every section is laid
+        // out at.
+        window.contentMinSize = NSSize(width: Self.windowWidth, height: Self.minimumContentHeight)
+        window.contentMaxSize = NSSize(width: Self.windowWidth, height: .greatestFiniteMagnitude)
         window.delegate = self
-        pairedMachines.onRenamePairedDevice = { [weak window] key, currentName in
-            guard let window else { return }
-            presentRename(window, currentName) { typed in onRenamePairedDevice(key, typed) }
+        pairedMachines.onRenamePairedDevice = { [weak self, weak window] key, currentName in
+            guard let self, let window else { return }
+            let renamed: (String) -> Void = { typed in onRenamePairedDevice(key, typed) }
+            if let presentRenamePrompt {
+                presentRenamePrompt(window, currentName, renamed)
+            } else {
+                PairedMachineRenameSheet.present(
+                    on: window,
+                    currentName: currentName,
+                    minimumHeight: self.renameSheetHeight(
+                        atLeast: PairedMachineRenameView.naturalHeight(currentName: currentName)
+                    ),
+                    onRename: renamed
+                )
+            }
         }
 
         buildContent()
@@ -206,7 +232,10 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
     /// The update line under **Install updates automatically**; nil hides
     /// it. Never shown by a build with no updater.
     public func setUpdateLine(_ line: String?) {
-        updateLineLabel.stringValue = line ?? ""
+        updateLineLabel.stringValue = line.map { HostTextFlow.flow($0) } ?? ""
+        updateLineLabel.textColor = line.map(HostUpdateStatusLine.isFailure) == true
+            ? CanvasDesign.warn.nsColor
+            : CanvasDesign.muted.nsColor
         updateLineLabel.isHidden = line == nil || installsUpdatesAutomatically == nil
         resizeToFit()
     }
@@ -222,28 +251,41 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
     private func buildContent() {
         let content = NSView()
         content.wantsLayer = true
-        content.layer?.backgroundColor = CanvasDesign.chromeBg.cgColor
+        content.layer?.setAppearanceColor(CanvasDesign.chromeBg.nsColor, for: "backgroundColor")
 
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = CanvasDesign.Space.sm
         root.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(root)
+        document.addSubview(root)
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = CanvasDesign.chromeBg.nsColor
+        scrollView.documentView = document
+        content.addSubview(scrollView)
 
         panel.translatesAutoresizingMaskIntoConstraints = false
         // The code is drawn at the window's full width, outside the status
         // card.
         panel.showsPairingCode = false
+        panel.showsPermissionAction = false
+        panel.layoutWidth = Self.contentWidth
 
         stopButton.isBordered = false
         stopButton.wantsLayer = true
         stopButton.layer?.cornerRadius = CanvasDesign.Radius.base
-        stopButton.layer?.backgroundColor = CanvasDesign.bad.cgColor
+        stopButton.layer?.setAppearanceColor(CanvasDesign.bad.nsColor, for: "backgroundColor")
         stopButton.attributedTitle = NSAttributedString(
             string: "Stop",
             attributes: [
                 .font: CanvasDesign.font(.primary, size: 14, weight: .semibold),
-                .foregroundColor: NSColor.white
+                .foregroundColor: CanvasDesign.chromeBg.nsColor
             ]
         )
         stopButton.target = self
@@ -253,7 +295,7 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         permissionButton.isBordered = false
         permissionButton.wantsLayer = true
         permissionButton.layer?.cornerRadius = CanvasDesign.Radius.base
-        permissionButton.layer?.backgroundColor = CanvasDesign.warn.cgColor
+        permissionButton.layer?.setAppearanceColor(CanvasDesign.warn.nsColor, for: "backgroundColor")
         permissionButton.target = self
         permissionButton.action = #selector(permissionTapped)
         permissionButton.translatesAutoresizingMaskIntoConstraints = false
@@ -269,13 +311,13 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         revealButton.action = #selector(revealTapped)
         revealButton.translatesAutoresizingMaskIntoConstraints = false
         revealButton.attributedTitle = NSAttributedString(
-            string: "Show pairing code",
+            string: "Show Pairing Code",
             attributes: [
                 .font: CanvasDesign.font(.primary, size: 14, weight: .medium),
                 .foregroundColor: CanvasDesign.chromeBg.nsColor
             ]
         )
-        revealButton.layer?.backgroundColor = CanvasDesign.accent.cgColor
+        revealButton.layer?.setAppearanceColor(CanvasDesign.accent.nsColor, for: "backgroundColor")
 
         pairingCodeView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -283,9 +325,9 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         hideCodeButton.wantsLayer = true
         hideCodeButton.layer?.cornerRadius = CanvasDesign.Radius.base
         hideCodeButton.layer?.borderWidth = 1
-        hideCodeButton.layer?.borderColor = CanvasDesign.line2.cgColor
+        hideCodeButton.layer?.setAppearanceColor(CanvasDesign.line2.nsColor, for: "borderColor")
         hideCodeButton.attributedTitle = NSAttributedString(
-            string: "Hide code",
+            string: "Hide Code",
             attributes: [
                 .font: CanvasDesign.font(.primary, size: 14, weight: .medium),
                 .foregroundColor: CanvasDesign.ink.nsColor
@@ -347,6 +389,13 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         privateDesktopCheckbox.action = #selector(privateDesktopToggled)
         privateDesktopCheckbox.translatesAutoresizingMaskIntoConstraints = false
 
+        privateDesktopUnavailableLabel.font = CanvasDesign.font(.primary, size: 12)
+        privateDesktopUnavailableLabel.textColor = CanvasDesign.warn.nsColor
+        privateDesktopUnavailableLabel.lineBreakMode = .byWordWrapping
+        privateDesktopUnavailableLabel.maximumNumberOfLines = 0
+        privateDesktopUnavailableLabel.translatesAutoresizingMaskIntoConstraints = false
+        privateDesktopUnavailableLabel.isHidden = true
+
         privateDesktopExplanationLabel.font = CanvasDesign.font(.primary, size: 12)
         privateDesktopExplanationLabel.textColor = CanvasDesign.muted.nsColor
         privateDesktopExplanationLabel.lineBreakMode = .byWordWrapping
@@ -374,10 +423,10 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         let groups: [NSView] = [
             panel, stopButton, permissionButton, tailscaleButton,
             retryIdentityButton, replaceIdentityButton, revealButton, pairingCodeView, hideCodeButton,
+            pairedMachines,
             autoLoginCheckbox, autoLoginStatusLabel, automaticUpdatesCheckbox, updateLineLabel,
-            privateDesktopCheckbox, privateDesktopExplanationLabel,
-            localNetworkCheckbox, localNetworkExplanationLabel,
-            pairedMachines
+            privateDesktopCheckbox, privateDesktopUnavailableLabel, privateDesktopExplanationLabel,
+            localNetworkCheckbox, localNetworkExplanationLabel
         ]
         for view in groups {
             root.addArrangedSubview(view)
@@ -391,22 +440,26 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         root.setCustomSpacing(CanvasDesign.Space.lg, after: replaceIdentityButton)
         root.setCustomSpacing(CanvasDesign.Space.lg, after: revealButton)
         root.setCustomSpacing(CanvasDesign.Space.lg, after: hideCodeButton)
+        root.setCustomSpacing(CanvasDesign.Space.lg, after: pairedMachines)
         root.setCustomSpacing(CanvasDesign.Space.xs, after: autoLoginCheckbox)
         root.setCustomSpacing(CanvasDesign.Space.lg, after: autoLoginStatusLabel)
         root.setCustomSpacing(CanvasDesign.Space.xs, after: automaticUpdatesCheckbox)
         root.setCustomSpacing(CanvasDesign.Space.lg, after: updateLineLabel)
         root.setCustomSpacing(CanvasDesign.Space.xs, after: privateDesktopCheckbox)
+        root.setCustomSpacing(CanvasDesign.Space.xs, after: privateDesktopUnavailableLabel)
         root.setCustomSpacing(CanvasDesign.Space.lg, after: privateDesktopExplanationLabel)
         root.setCustomSpacing(CanvasDesign.Space.xs, after: localNetworkCheckbox)
         root.setCustomSpacing(CanvasDesign.Space.lg, after: localNetworkExplanationLabel)
 
         let inset = CanvasDesign.Space.xl
         NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: inset),
-            root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -inset),
-            root.topAnchor.constraint(equalTo: content.topAnchor, constant: inset),
-            root.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -inset),
-            root.widthAnchor.constraint(equalToConstant: Self.windowWidth - inset * 2),
+            scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: content.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            root.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: inset),
+            root.topAnchor.constraint(equalTo: document.topAnchor, constant: inset),
+            root.widthAnchor.constraint(equalToConstant: Self.contentWidth),
             stopButton.heightAnchor.constraint(equalToConstant: 32),
             permissionButton.heightAnchor.constraint(equalToConstant: 32),
             tailscaleButton.heightAnchor.constraint(equalToConstant: 32),
@@ -439,7 +492,7 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         if let alert = presentation.alerts.first {
             permissionButton.isHidden = false
             permissionButton.attributedTitle = NSAttributedString(
-                string: alert.windowButtonTitle,
+                string: alert.title,
                 attributes: [
                     .font: CanvasDesign.font(.primary, size: 13, weight: .medium),
                     .foregroundColor: CanvasDesign.chromeBg.nsColor
@@ -481,6 +534,7 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
             replaceIdentityButton.isHidden = true
         }
 
+        panel.machineNames = status.namedMachines
         panel.presentation = presentation
 
         switch autoLoginStatus() {
@@ -499,7 +553,7 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
             // owner approves it themselves -- shown, not silently read as on.
             autoLoginCheckbox.state = .on
             autoLoginCheckbox.isEnabled = true
-            autoLoginStatusLabel.stringValue = "Needs your approval in System Settings General Login Items."
+            autoLoginStatusLabel.stringValue = "Needs your approval in System Settings > General > Login Items."
             autoLoginStatusLabel.isHidden = false
         case .notFound:
             // The platform reports this app as not found: nothing here can
@@ -515,6 +569,8 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
             automaticUpdatesCheckbox.state = installsUpdatesAutomatically() ? .on : .off
         }
         privateDesktopCheckbox.state = offersPrivateDesktop() ? .on : .off
+        privateDesktopUnavailableLabel.stringValue = status.privateDesktopUnavailableReason.map { HostTextFlow.flow($0) } ?? ""
+        privateDesktopUnavailableLabel.isHidden = status.privateDesktopUnavailableReason == nil
         localNetworkCheckbox.state = allowsLocalNetwork() ? .on : .off
 
         refreshPairingSection(presentation)
@@ -548,6 +604,14 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         let anotherFilledButtonAbove = !stopButton.isHidden || !permissionButton.isHidden
             || !tailscaleButton.isHidden || !retryIdentityButton.isHidden
         setRevealButton(enabled: canReveal, dropsToPlain: anotherFilledButtonAbove)
+
+        if presentation.pairingCode != nil {
+            pairedMachines.setEmptyState(.codeShowing)
+        } else if case .pairingApproved = status.connection {
+            pairedMachines.setEmptyState(.pairingFinishing)
+        } else {
+            pairedMachines.setEmptyState(canReveal ? .canShowCode : .cannotPairYet)
+        }
 
         if let code = presentation.pairingCode {
             pairingCodeView.isHidden = false
@@ -656,7 +720,7 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         button.isBordered = false
         button.wantsLayer = true
         button.layer?.cornerRadius = CanvasDesign.Radius.base
-        button.layer?.backgroundColor = CanvasDesign.warn.cgColor
+        button.layer?.setAppearanceColor(CanvasDesign.warn.nsColor, for: "backgroundColor")
         button.target = self
         button.action = action
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -669,7 +733,7 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         button.wantsLayer = true
         button.layer?.cornerRadius = CanvasDesign.Radius.base
         button.layer?.borderWidth = 1
-        button.layer?.borderColor = CanvasDesign.line2.cgColor
+        button.layer?.setAppearanceColor(CanvasDesign.line2.nsColor, for: "borderColor")
         button.target = self
         button.action = action
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -693,22 +757,22 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         revealButton.isEnabled = enabled
         revealButton.isBordered = false
         if dropsToPlain {
-            revealButton.layer?.backgroundColor = nil
+            revealButton.layer?.setAppearanceColor(nil, for: "backgroundColor")
             revealButton.layer?.borderWidth = 1
-            revealButton.layer?.borderColor = CanvasDesign.line2.cgColor
+            revealButton.layer?.setAppearanceColor(CanvasDesign.line2.nsColor, for: "borderColor")
             revealButton.attributedTitle = NSAttributedString(
-                string: "Show pairing code",
+                string: "Show Pairing Code",
                 attributes: [
                     .font: CanvasDesign.font(.primary, size: 14, weight: .medium),
                     .foregroundColor: CanvasDesign.ink.nsColor
                 ]
             )
         } else {
-            revealButton.layer?.backgroundColor = (enabled ? CanvasDesign.accent : CanvasDesign.bg3).cgColor
+            revealButton.layer?.setAppearanceColor((enabled ? CanvasDesign.accent : CanvasDesign.bg3).nsColor, for: "backgroundColor")
             revealButton.layer?.borderWidth = enabled ? 0 : 1
-            revealButton.layer?.borderColor = CanvasDesign.line2.cgColor
+            revealButton.layer?.setAppearanceColor(CanvasDesign.line2.nsColor, for: "borderColor")
             revealButton.attributedTitle = NSAttributedString(
-                string: "Show pairing code",
+                string: "Show Pairing Code",
                 attributes: [
                     .font: CanvasDesign.font(.primary, size: 14, weight: .medium),
                     .foregroundColor: CanvasDesign.chromeBg.nsColor
@@ -717,14 +781,83 @@ public final class HostSetupWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// The window has no scroll view: its height is whatever the panel and
-    /// the paired-machines section currently need.
+    /// How far down this window's content a sheet reaches, so that its bottom
+    /// edge falls in a gap between two rows, never across one. A sheet drops
+    /// from the top and covers what is beneath it; `naturalHeight` is what
+    /// the sheet needs for its own content, and the answer is that or the
+    /// next gap below it.
+    package func renameSheetHeight(atLeast naturalHeight: CGFloat) -> CGFloat {
+        guard let content = window.contentView else { return naturalHeight }
+        content.layoutSubtreeIfNeeded()
+        var bands: [NSRect] = []
+        for section in root.arrangedSubviews where !section.isHidden {
+            if let machines = section as? PairedMachinesView {
+                bands += machines.rowFrames(in: content)
+            } else {
+                bands.append(content.convert(section.bounds, from: section))
+            }
+        }
+        // Distances down from the top of the content, nearest first.
+        let spans = bands
+            .map { (top: content.bounds.height - $0.maxY, bottom: content.bounds.height - $0.minY) }
+            .sorted { $0.top < $1.top }
+        var gapStart: CGFloat = 0
+        for span in spans + [(top: content.bounds.height, bottom: content.bounds.height)] {
+            let gapEnd = span.top
+            if gapEnd - gapStart >= Self.minimumRowGap, gapEnd >= naturalHeight {
+                return max(naturalHeight, (gapStart + gapEnd) / 2)
+            }
+            gapStart = max(gapStart, span.bottom)
+        }
+        return max(naturalHeight, content.bounds.height)
+    }
+
+    /// The narrowest space between two rows that a sheet's edge can sit in
+    /// and still read as between them.
+    private static let minimumRowGap = CanvasDesign.Space.xs
+
+    /// The shortest the person can drag the window to.
+    private static let minimumContentHeight: CGFloat = 160
+    /// Left free of the window when it is as tall as the screen allows, so its
+    /// edges are not flush with the menu bar and the Dock.
+    private static let screenEdgeMargin = CanvasDesign.Space.lg
+
+    /// Sizes the window to its content, capped at what the screen's visible
+    /// area has room for: past that the content scrolls. The window keeps its
+    /// top edge where it was and is then brought fully inside the screen's
+    /// visible frame.
     private func resizeToFit() {
         guard let content = window.contentView else { return }
         content.layoutSubtreeIfNeeded()
-        let height = ceil(root.fittingSize.height) + CanvasDesign.Space.xl * 2
+        let contentHeight = ceil(root.fittingSize.height) + CanvasDesign.Space.xl * 2
+        document.setFrameSize(NSSize(width: Self.windowWidth, height: contentHeight))
+
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+        var height = contentHeight
+        if let visible {
+            let chrome = window.frameRect(
+                forContentRect: NSRect(x: 0, y: 0, width: Self.windowWidth, height: contentHeight)
+            ).height - contentHeight
+            let room = visible.height - chrome - Self.screenEdgeMargin * 2
+            height = min(contentHeight, max(Self.minimumContentHeight, room))
+        }
+        let top = window.frame.maxY
         window.setContentSize(NSSize(width: Self.windowWidth, height: height))
+        var frame = window.frame
+        frame.origin.y = top - frame.height
+        if let visible {
+            frame.origin.y = max(visible.minY, min(frame.origin.y, visible.maxY - frame.height))
+            frame.origin.x = max(visible.minX, min(frame.origin.x, visible.maxX - frame.width))
+        }
+        window.setFrame(frame, display: true)
+        content.layoutSubtreeIfNeeded()
     }
+}
+
+/// A scroll view's document that lays out from the top, so content shorter
+/// than the window starts at the top edge rather than the bottom.
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 /// The pairing code at the window's full width, outside the status card.
@@ -844,3 +977,4 @@ private final class PairingCodeView: NSView {
         )
     }
 }
+#endif

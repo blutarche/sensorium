@@ -423,7 +423,7 @@ struct sensoriumd {
 
     /// Read from its own file exactly as `resolveIdentity` is. Both failures
     /// reach the window as the one identity problem, whose "Try again" and
-    /// "Make a new key" buttons cover this identity too.
+    /// "Make a New Key" buttons cover this identity too.
     private static func resolveTLSIdentity() -> HostTLSIdentity? {
         do {
             return try FileHostTLSIdentityStore(url: tlsIdentityFileURL(), commonName: "Sensorium Host").loadOrCreate()
@@ -880,6 +880,7 @@ struct sensoriumd {
                 // and are only readable once a request has actually been
                 // admitted, which is also the earliest `makeMedia` can run.
                 let hostScreenAccountableMedia = HostScreenAccountableMedia(
+                    capturePermission: ScreenCapturePermissionGate(),
                     rawFactory: { configuration, sequencer in
                         HostScreenCaptureMedia(
                             configuration: configuration,
@@ -1385,17 +1386,25 @@ struct sensoriumd {
             }
         }
 
-        // A machine that cannot create a canvas, find its tailnet address,
-        // or read its identity must say so on screen instead of listening.
-        // Called at launch and after an identity replacement, so both paths
-        // start hosting the same way.
+        // A machine that cannot find its tailnet address or read its identity
+        // must say so on screen instead of listening. One that cannot make a
+        // private desktop still hosts, since host screen needs none: the
+        // probe's reason goes under the switch, and for the rest of the run
+        // no viewer is offered a private desktop and no later start probes
+        // again. Called at launch and after an identity replacement, so both
+        // paths start hosting the same way.
         func startHosting() {
-            switch HostVirtualDisplayCapability.startupCheck(
+            HostHostingStartup.begin(
                 offersPrivateDesktop: privateDesktopSettingStore.load().offersPrivateDesktop,
-                log: { HostSessionLog.record($0) },
-                shutdown: operatorBox.canvas
+                status: operatorBox.status,
+                probe: {
+                    HostVirtualDisplayCapability.probe(
+                        log: { HostSessionLog.record($0) },
+                        shutdown: operatorBox.canvas
+                    )
+                },
+                log: { HostSessionLog.record($0) }
             ) {
-            case .supported, .notOffered:
                 switch TailnetAddressEnumerator.autoSelect() {
                 case let .single(address):
                     do {
@@ -1426,7 +1435,11 @@ struct sensoriumd {
                             hostScreenSessionLog: sessionLog,
                             hostScreenLiveSessionRegistry: hostScreenLiveSessionRegistry,
                             deviceConnectionRegistry: deviceConnectionRegistry,
-                            privateDesktopOffered: { privateDesktopSettingStore.load().offersPrivateDesktop },
+                            privateDesktopOffered: {
+                                operatorBox.status.status.offersPrivateDesktop(
+                                    whenSwitchedOn: privateDesktopSettingStore.load().offersPrivateDesktop
+                                )
+                            },
                             localNetworkConnections: localNetworkConnections,
                             listenerBox: listenerBox,
                             onListenerReady: onListenerReady
@@ -1441,9 +1454,6 @@ struct sensoriumd {
                 case .none:
                     operatorBox.status.reportProblem(HostStartupProblemCopy.noTailnetAddress)
                 }
-            case let .unsupported(reason):
-                HostSessionLog.record("Sensorium host: \(reason)")
-                operatorBox.status.reportProblem(reason)
             }
         }
 
@@ -1474,12 +1484,7 @@ struct sensoriumd {
             onHidePairingCode: { operatorBox.status.hidePairingCode() },
             onReplaceIdentity: {
                 let copy = HostIdentityFailureCopy.cannotReadKey
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = copy.headline
-                alert.informativeText = copy.replaceConsequence
-                alert.addButton(withTitle: "Make a new key")
-                alert.addButton(withTitle: "Cancel")
+                let alert = copy.makeReplacementConfirmation()
                 guard alert.runModal() == .alertFirstButtonReturn else { return }
 
                 // Both keys are minted before either file is written, so a
@@ -1493,16 +1498,15 @@ struct sensoriumd {
                     operatorBox.status.clearIdentityProblem()
                     startHosting()
                 case let .deviceIdentityFailed(reason):
-                    operatorBox.status.reportProblem("Sensorium Host could not replace this machine\u{2019}s device identity: \(reason).")
+                    operatorBox.status.reportProblem(HostIdentityFailureCopy.replacementFailure(reason: reason))
                 case let .hostTLSIdentityFailed(reason):
-                    operatorBox.status.reportProblem("Sensorium Host could not replace this machine\u{2019}s TLS identity: \(reason).")
+                    operatorBox.status.reportProblem(HostIdentityFailureCopy.replacementFailure(reason: reason))
                 }
             },
-            // "Try again": repeats the read this process already made once,
+            // "Try Again": repeats the read this process already made once,
             // at launch or at the last press of this same button. The read
-            // comes first, so a key still unreadable says so again rather
-            // than reaching the canvas probe and reporting whatever that
-            // finds instead.
+            // comes first, so a key still unreadable says so again before
+            // hosting is tried.
             onRetryIdentityRead: {
                 guard resolveIdentity() != nil, resolveTLSIdentity() != nil else {
                     operatorBox.status.reportIdentityProblem(.cannotReadKey)
@@ -1526,7 +1530,7 @@ struct sensoriumd {
                 } catch {
                     let alert = NSAlert()
                     alert.alertStyle = .warning
-                    alert.messageText = isOn ? "Could not turn on Open at Login" : "Could not turn off Open at Login"
+                    alert.messageText = isOn ? "Could not turn on Open at Login." : "Could not turn off Open at Login."
                     alert.informativeText = HostOperatorLog.describe(error)
                     alert.addButton(withTitle: "OK")
                     alert.runModal()
@@ -1539,7 +1543,7 @@ struct sensoriumd {
                 } catch {
                     let alert = NSAlert()
                     alert.alertStyle = .warning
-                    alert.messageText = isOn ? "Could not turn on the private desktop" : "Could not turn off the private desktop"
+                    alert.messageText = isOn ? "Could not turn on the private desktop." : "Could not turn off the private desktop."
                     alert.informativeText = HostOperatorLog.describe(error)
                     alert.addButton(withTitle: "OK")
                     alert.runModal()
@@ -1553,8 +1557,8 @@ struct sensoriumd {
                     let alert = NSAlert()
                     alert.alertStyle = .warning
                     alert.messageText = isOn
-                        ? "Could not allow connections from this network"
-                        : "Could not stop connections from this network"
+                        ? "Could not allow connections from this network."
+                        : "Could not stop connections from this network."
                     alert.informativeText = HostOperatorLog.describe(error)
                     alert.addButton(withTitle: "OK")
                     alert.runModal()
@@ -1581,8 +1585,8 @@ struct sensoriumd {
                     let alert = NSAlert()
                     alert.alertStyle = .warning
                     alert.messageText = isOn
-                        ? "Could not turn on automatic updates"
-                        : "Could not turn off automatic updates"
+                        ? "Could not turn on automatic updates."
+                        : "Could not turn off automatic updates."
                     alert.informativeText = HostOperatorLog.describe(error)
                     alert.addButton(withTitle: "OK")
                     alert.runModal()

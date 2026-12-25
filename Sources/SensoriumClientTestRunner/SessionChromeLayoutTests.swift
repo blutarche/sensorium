@@ -25,6 +25,7 @@ func testViewerChromeRectContainsTests() {
 /// given logical size, and what that is in real pixels once the compositor's
 /// fractional scale is applied. Pure geometry: no compositor, no cairo.
 func testWaylandOverlayLayoutTests() {
+    testDiagnosticsViewportTests()
     let scrim = WaylandOverlayLayout.canvasScrim(windowWidth: 1280, windowHeight: 800)
     expect(
         scrim.x == 0 && scrim.y == 0 && scrim.width == 1280 && scrim.height == 800,
@@ -36,6 +37,22 @@ func testWaylandOverlayLayoutTests() {
     )
     expect(panel.x == 440 && panel.y == 300, "the status panel is centred on both axes")
     expect(panel.width == 400 && panel.height == 200, "a panel that fits keeps the size it asked for")
+
+    let beside = WaylandOverlayLayout.statusPanel(
+        windowWidth: 960, windowHeight: 800, contentWidth: 400, contentHeight: 200,
+        leadingKeepClear: SessionHUDClearance.keepClear
+    )
+    expect(
+        beside.x == SessionHUDClearance.statusPanelOriginX(
+            canvasWidth: 960, panelWidth: 400, keepClear: SessionHUDClearance.keepClear
+        ) && beside.x >= SessionHUDClearance.keepClear,
+        "with the diagnostics panel up the status panel moves right of it when the window has room, got \(beside.x)"
+    )
+    let tight = WaylandOverlayLayout.statusPanel(
+        windowWidth: 700, windowHeight: 800, contentWidth: 400, contentHeight: 200,
+        leadingKeepClear: SessionHUDClearance.keepClear
+    )
+    expect(tight.x == 150, "with no room beside the diagnostics panel the status panel stays centred, got \(tight.x)")
 
     let wide = WaylandOverlayLayout.statusPanel(
         windowWidth: 320, windowHeight: 200, contentWidth: 400, contentHeight: 240
@@ -94,6 +111,27 @@ func testWaylandOverlayLayoutTests() {
     expect(WaylandOverlayLayout.pixelSize(logical: 0, scale: 2) == 1, "a buffer is never zero pixels wide")
 
     print("PASS: the four session overlays sit where the window's logical size puts them, in whole pixels at any scale")
+}
+
+/// The spot the handle takes while the strip is closed. An open strip hides
+/// the handle, but the spot stays where a pointer counts as "on the handle",
+/// so the window can tell one resting there from one that has gone.
+func testStripHandleSpotTests() {
+    let spot = { (x: Double, y: Double, barTop: Double) -> Bool in
+        WaylandOverlayLayout.isOnStripHandleSpot(
+            x: x, y: y, windowWidth: 1280, handleWidth: 60, handleHeight: 8, barTop: barTop
+        )
+    }
+    let top = WaylandOverlayLayout.topClearance
+    expect(spot(640, top + 4, 0), "the middle of the handle's place is on its spot")
+    expect(spot(610, top, 0) && spot(669, top + 7, 0), "and so are its corners")
+    expect(!spot(609, top + 4, 0) && !spot(670, top + 4, 0), "a point beside it is not")
+    expect(!spot(640, top - 1, 0) && !spot(640, top + 8, 0), "nor one above or below it")
+    expect(
+        spot(640, top + 4 + 28, 28) && !spot(640, top + 4, 28),
+        "with a menu bar above, the spot moves down by the bar, as the handle does"
+    )
+    print("PASS: the handle's spot is where the handle is drawn when the strip is closed")
 }
 
 /// What a pinned strip takes from the picture. Pinning gives the strip its
@@ -220,14 +258,15 @@ func testViewerStatusPanelMetricsTests() {
 func testViewerStatusPanelHitTestTests() {
     let measure: (String) -> Double = { _ in 100 }
     let panel = ViewerChromeRect(x: 200, y: 100, width: 500, height: 220)
-    // A refused host-screen connect is the state whose row is exactly two
-    // buttons, taken from the state machine rather than made up here.
+    // A refused host-screen connect with a private desktop on offer is the
+    // state whose row is four buttons, taken from the state machine rather
+    // than made up here.
     var machine = ViewerSessionStateMachine(hostName: "studio")
-    let buttons = machine.handle(.hostScreenConnectEnded(reasonLine: "No.")).buttons
+    let buttons = machine.handle(.hostScreenConnectEnded(reasonLine: "No.", offersVirtualDisplay: true)).buttons
     let layouts = ViewerStatusPanelHitTest.buttonRow(buttons: buttons, panel: panel, measure: measure)
-    expect(layouts.count == 2, "one rect per button")
+    expect(layouts.count == 4, "one rect per button")
     expect(
-        layouts.map(\.action) == [.connectAsVirtualDisplay, .yourMachines],
+        layouts.map(\.action) == [.quit, .connectAsVirtualDisplay, .yourMachines, .tryAgain],
         "the rects come back in the order the status named them"
     )
 
@@ -251,8 +290,10 @@ func testViewerStatusPanelHitTestTests() {
         ViewerStatusPanelHitTest.action(atX: x, y: y, in: layouts)
     }
     let middle = layouts[0].rect.y + layouts[0].rect.height / 2
-    expect(hit(layouts[0].rect.x + 5, middle) == .connectAsVirtualDisplay, "a point inside the first button is that button's action")
-    expect(hit(layouts[1].rect.x + 5, middle) == .yourMachines, "a point inside the second button is that button's action")
+    expect(hit(layouts[0].rect.x + 5, middle) == .quit, "a point inside the first button is that button's action")
+    expect(hit(layouts[1].rect.x + 5, middle) == .connectAsVirtualDisplay, "a point inside the second button is that button's action")
+    expect(hit(layouts[2].rect.x + 5, middle) == .yourMachines, "a point inside the third button is that button's action")
+    expect(hit(layouts[3].rect.x + 5, middle) == .tryAgain, "a point inside the fourth button is that button's action")
     expect(
         hit(layouts[0].rect.x + layouts[0].rect.width + 2, middle) == nil,
         "a point in the gap between two buttons is no action at all"

@@ -17,10 +17,8 @@
 // SwiftPM cannot build inside a nested sandbox; run this unsandboxed. It
 // writes only to the output directory and `.build`.
 //
-// Reads `/Applications`, `/System/Applications` and `~/Applications` — one
-// directory listing each, no file contents. That is `CanvasApplicationCatalog`
-// doing exactly what it does on the host; a launcher rendered against a fake
-// catalog would not be the launcher.
+// Launcher previews use an invented catalog through the real view's catalog
+// adoption path, so installed application names never enter the images.
 
 import Foundation
 
@@ -79,6 +77,23 @@ func bitmapContext(width: Int, height: Int) -> CGContext {
     return context
 }
 
+/// `image` redrawn into an sRGB bitmap, converting its pixels rather than only
+/// relabelling them. `cacheDisplay` hands back pixels in the colour space of
+/// whichever display the machine running this script has, so without this a
+/// design token is stored as a different value on every machine, and the PNG
+/// carries that display's profile.
+func inSRGB(_ image: CGImage) -> CGImage {
+    if (image.colorSpace?.name as String?) == (CGColorSpace.sRGB as String) {
+        return image
+    }
+    let context = bitmapContext(width: image.width, height: image.height)
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    guard let converted = context.makeImage() else {
+        fail("converting a \(image.width)x\(image.height) image to sRGB produced no image")
+    }
+    return converted
+}
+
 /// Draws a view into a bitmap without a window. `cacheDisplay` is the AppKit
 /// path that also captures layer-backed content, which is all of the chrome in
 /// this design system — borders and fills live on layers, not in `draw(_:)`.
@@ -92,7 +107,7 @@ func render(_ view: NSView) -> CGImage {
     guard let image = rep.cgImage else {
         fail("no image from the cached bitmap for \(type(of: view))")
     }
-    return image
+    return inSRGB(image)
 }
 
 /// Down to the streamed resolution and back up, at the canvas's own scale
@@ -201,10 +216,16 @@ var index: [IndexEntry] = []
 var blanks: [String] = []
 
 @discardableResult
-func write(_ image: CGImage, named name: String, state: String) -> IndexEntry {
+func write(_ unconverted: CGImage, named name: String, state: String) -> IndexEntry {
+    let image = inSRGB(unconverted)
     let rep = NSBitmapImageRep(cgImage: image)
     guard let data = rep.representation(using: .png, properties: [:]) else {
         fail("no PNG encoding for \(name)")
+    }
+    guard let encoded = CGImageSourceCreateWithData(data as CFData, nil),
+          let stored = CGImageSourceCreateImageAtIndex(encoded, 0, nil),
+          (stored.colorSpace?.name as String?) == (CGColorSpace.sRGB as String) else {
+        fail("\(name) was not encoded as sRGB")
     }
     let url = outputDirectory.appendingPathComponent(name)
     do {
@@ -350,6 +371,12 @@ func syntheticFrame(width: Int, height: Int) -> CGImage {
 // MARK: - Render
 
 let application = NSApplication.shared
+if ProcessInfo.processInfo.environment["SENSORIUM_RENDER_APPEARANCE"] == "light" {
+    application.appearance = NSAppearance(named: .aqua)
+} else {
+    application.appearance = NSAppearance(named: .darkAqua)
+}
+NSAppearance.current = application.effectiveAppearance
 // No dock icon, no menu bar, no activation: this must not disturb whoever is
 // logged in on the machine that runs it.
 application.setActivationPolicy(.prohibited)
@@ -388,9 +415,14 @@ MainActor.assumeIsolated {
 
     // Every sentence on the launcher that names the host reads the view's
     // own `hostName`; a fixed one keeps these renders the same on every machine.
+    let catalog = ["Atlas Editor", "Kestrel Browser", "Notebook", "Sketchbook"].map { name in
+        LaunchableApplication(name: name, bundleURL: URL(fileURLWithPath: "/Applications/\(name).app"))
+    }
+
     @MainActor func launcher() -> CanvasLauncherView {
         let view = CanvasLauncherView(frame: launcherFrame, canvas: placement)
-        view.hostName = "Kestrel Studio"
+        view.hostName = "Workstation"
+        view.testAdoptCatalog(catalog)
         return view
     }
 
@@ -407,20 +439,14 @@ MainActor.assumeIsolated {
             hostName: view.hostName
         )
         stored("relay", of: view, as: LaunchStatusRelay.self).post(report)
-        pumpUntil({ label.stringValue == expected.text }, description: "the launch status relay")
+        let drawn = HostTextFlow.flow(expected.text, names: [view.hostName])
+        pumpUntil({ label.stringValue == drawn }, description: "the launch status relay")
     }
-
-    let catalog = CanvasApplicationCatalog.discover(
-        roots: CanvasApplicationCatalog.defaultSearchRoots(
-            homeDirectory: FileManager.default.homeDirectoryForCurrentUser
-        ),
-        list: CanvasApplicationCatalog.systemListing
-    )
 
     hostPasses(
         render(launcher()),
         prefix: "host-launcher-1-populated",
-        state: "CanvasLauncherView, catalog as discovered on this machine (\(catalog.count) applications)"
+        state: "CanvasLauncherView, invented catalog (\(catalog.count) applications)"
     )
 
     let unique = catalog.first { CanvasApplicationCatalog.filter(catalog, query: $0.name).count == 1 }
@@ -508,10 +534,77 @@ MainActor.assumeIsolated {
             + " field border; FORCED: the field-editor notification is simulated, everything drawn is real"
     )
 
+    // The rest of the launcher's status line. Launching is the sentence shown
+    // while an application opens; `launchSelectedRow` is what Return fires,
+    // and with no row under it only ever reports, so it is safe to call for
+    // the two no-row states and is never called with a row selected, where it
+    // would open a real application.
+    let launching = launcher()
+    if let first = catalog.first {
+        type(first.name, into: launching)
+        launching.testApplyStatus(CanvasLauncherPresentation.launchingStatus(application: first.name))
+    }
+    hostPasses(
+        render(launching),
+        prefix: "host-launcher-8-launching",
+        state: "CanvasLauncherView while an application is opening — status severity .progress; FORCED: the status"
+            + " is applied directly, because Return would also open the application"
+    )
+
+    let launchOutcomes: [(String, String, CanvasApplicationLaunchOutcome)] = [
+        (
+            "host-launcher-9-placement-refused",
+            "the application opened but its window could not be moved onto the canvas — status severity .warn",
+            .placementRefused(windows: 1)
+        ),
+        (
+            "host-launcher-10-no-windows",
+            "the application opened and has shown no window yet — status severity .warn",
+            .noWindows(attempts: CanvasWindowAdoptionPolicy.maxAttempts)
+        ),
+        (
+            "host-launcher-11-accessibility-denied",
+            "the application opened elsewhere because Sensorium Host has no Accessibility access — status severity .bad",
+            .accessibilityDenied
+        )
+    ]
+    for (prefix, description, outcome) in launchOutcomes {
+        let view = launcher()
+        if let first = catalog.first {
+            type(first.name, into: view)
+        }
+        post(CanvasLaunchReport(application: catalog.first?.name ?? "Safari", outcome: outcome), to: view)
+        hostPasses(render(view), prefix: prefix, state: "CanvasLauncherView after a launch where \(description)")
+    }
+
+    let returnWithNoRow = NSSelectorFromString("launchSelectedRow")
+    let nothingToLaunch = launcher()
+    nothingToLaunch.testAdoptCatalog([])
+    guard nothingToLaunch.responds(to: returnWithNoRow) else {
+        fail("CanvasLauncherView does not answer -launchSelectedRow")
+    }
+    nothingToLaunch.perform(returnWithNoRow)
+    hostPasses(
+        render(nothingToLaunch),
+        prefix: "host-launcher-12-nothing-to-launch",
+        state: "CanvasLauncherView with no applications installed after Return — the status line says why nothing"
+            + " opened, beneath the empty state"
+    )
+    let nothingMatches = launcher()
+    type("qqzzxx", into: nothingMatches)
+    nothingMatches.perform(returnWithNoRow)
+    hostPasses(
+        render(nothingMatches),
+        prefix: "host-launcher-13-nothing-matches",
+        state: "CanvasLauncherView with a query matching nothing after Return — the status line says why nothing"
+            + " opened, beneath the empty state"
+    )
+
     let workspace = WorkspaceContentView(
         frame: NSRect(x: 0, y: 0, width: canvas.logicalWidth, height: canvas.logicalHeight),
         canvas: placement
     )
+    stored("launcher", of: workspace, as: CanvasLauncherView.self).testAdoptCatalog(catalog)
     hostPasses(
         render(workspace),
         prefix: "host-workspace-content",
@@ -528,6 +621,24 @@ MainActor.assumeIsolated {
     // One instant for the whole run, so the countdown is the same in every
     // rendering rather than depending on when the script happened to reach it.
     let issued = Date()
+    // A status reached the way the running host reaches it: through the
+    // store's own transitions, so the fields that move together do.
+    @MainActor
+    func statusAfter(_ transitions: (HostOperatorStatusStore) -> Void) -> HostOperatorStatus {
+        let store = HostOperatorStatusStore(permissions: granted)
+        store.beginHosting(address: "203.0.113.42")
+        transitions(store)
+        return store.status
+    }
+    let accessibilityLostStatus = statusAfter { $0.apply(.lost(.accessibility)) }
+    let captureStoppedStatus = statusAfter { $0.recordCaptureUnavailable() }
+    let askingToPairStatus = statusAfter {
+        $0.recordPairingRequest(deviceName: "Kestrel Laptop", now: issued) {
+            (code: "418297", expiresAt: issued.addingTimeInterval(272))
+        }
+    }
+    let couldNotStartStatus = statusAfter { $0.reportProblem(HostUpdateProblemCopy.stoppedListening) }
+
     // `.notHosting` without a problem has no fixture of its own: the GUI
     // starts hosting itself at launch, synchronously, before this status is
     // ever observed on screen, so this state is never actually reachable
@@ -563,17 +674,50 @@ MainActor.assumeIsolated {
                     accessibility: .granted
                 )
             )
+        ),
+        (
+            "host-menu-panel-6-accessibility-missing",
+            "Accessibility revoked while the host waits for a machine, so no machine could type or click",
+            accessibilityLostStatus
+        ),
+        (
+            "host-menu-panel-7-capture-stopped",
+            "this process can no longer capture anything: the one state that outranks every other",
+            captureStoppedStatus
+        ),
+        (
+            "host-menu-panel-8-asking-to-pair",
+            "a code shown on its own because a machine asked to pair, with that machine named",
+            askingToPairStatus
+        ),
+        (
+            "host-menu-panel-9-could-not-start",
+            "hosting stopped with a reason that is neither of the two Tailscale ones, under the generic headline",
+            couldNotStartStatus
         )
     ]
     for (prefix, description, status) in operatorStates {
         let panel = HostOperatorPanelView(frame: .zero)
+        panel.machineNames = status.namedMachines
         panel.presentation = status.presentation(now: issued)
-        write(
-            render(panel),
-            named: "\(prefix).png",
-            state: "HostOperatorPanelView — \(description); 288pt wide at its own fitting height,"
-                + " the size it hangs off the menu bar at; no stream pass, it never leaves the host"
+        // Inside a window that is never shown, the way a menu hosts it. A view
+        // with no window is colour-converted on its way into a bitmap, which
+        // darkens its thin glyphs below the colour they are set in.
+        let hosting = NSWindow(
+            contentRect: NSRect(origin: .zero, size: panel.frame.size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
         )
+        hosting.contentView = panel
+        withExtendedLifetime(hosting) {
+            write(
+                render(panel),
+                named: "\(prefix).png",
+                state: "HostOperatorPanelView — \(description); 288pt wide at its own fitting height,"
+                    + " the size it hangs off the menu bar at; no stream pass, it never leaves the host"
+            )
+        }
     }
 
     // The host window, like the panel above, never leaves the host and gets
@@ -596,7 +740,13 @@ MainActor.assumeIsolated {
             tailscaleAppURLLookup: tailscaleAppURLLookup,
             onOpenTailscaleApp: onOpenTailscaleApp,
             onToggleSharing: { _, _ in },
-            onRemovePairedDevice: { _ in }
+            onRemovePairedDevice: { _ in },
+            autoLoginStatus: { .enabled },
+            offersPrivateDesktop: {
+                if case .serving = status.connection { return true }
+                return false
+            },
+            installsUpdatesAutomatically: { true }
         )
     }
 
@@ -608,38 +758,45 @@ MainActor.assumeIsolated {
         return content
     }
 
+    // Every paired machine below is built through `pairedMachineRows`, the
+    // production path `sensoriumd` calls, so each row carries the display line
+    // and the key a real host shows and none can drift from it.
+    let builtInDisplay = DisplaySnapshot(
+        id: 1, pixelWidth: 1512, pixelHeight: 982, modeWidth: 1512, modeHeight: 982,
+        modePixelWidth: 3024, modePixelHeight: 1964, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        online: true, builtin: true, main: true, vendorNumber: 0x01, modelNumber: 0x01
+    )
+    let kestrelLaptopKey = Data([0xAB, 0x12, 0x7C, 0x4E])
+    let kestrelNotebookKey = Data([0xCD, 0x34, 0x9A, 0x61])
+    let kestrelLaptopSharing = HostScreenArming(devices: [
+        HostScreenDeviceArming(devicePublicKey: kestrelLaptopKey, deviceName: "Kestrel Laptop", armedAt: Date())
+    ])
     let noRows: [HostScreenArmingPresentation.PairedMachineRow] = []
-    let onePairedRow: [HostScreenArmingPresentation.PairedMachineRow] = [
-        HostScreenArmingPresentation.PairedMachineRow(
-            devicePublicKey: Data([0xAB]),
-            deviceName: "Kestrel Laptop",
-            isSharingRealScreen: false
-        )
-    ]
-    let twoPairedRows: [HostScreenArmingPresentation.PairedMachineRow] = [
-        HostScreenArmingPresentation.PairedMachineRow(
-            devicePublicKey: Data([0xAB]),
-            deviceName: "Kestrel Laptop",
-            isSharingRealScreen: true,
-            sharedDisplaysLine: "May share Built-in Display."
-        ),
-        HostScreenArmingPresentation.PairedMachineRow(
-            devicePublicKey: Data([0xCD]),
-            deviceName: "Kestrel Notebook",
-            isSharingRealScreen: false
-        )
-    ]
+    let onePairedRow = HostScreenArmingPresentation.pairedMachineRows(
+        approvedDevices: [(kestrelLaptopKey, "Kestrel Laptop")],
+        arming: HostScreenArming(),
+        activeDisplays: [builtInDisplay]
+    )
+    let sharingLaptopRow = HostScreenArmingPresentation.pairedMachineRows(
+        approvedDevices: [(kestrelLaptopKey, "Kestrel Laptop")],
+        arming: kestrelLaptopSharing,
+        activeDisplays: [builtInDisplay]
+    )
+    let twoPairedRows = HostScreenArmingPresentation.pairedMachineRows(
+        approvedDevices: [(kestrelLaptopKey, "Kestrel Laptop"), (kestrelNotebookKey, "Kestrel Notebook")],
+        arming: kestrelLaptopSharing,
+        activeDisplays: [builtInDisplay]
+    )
 
-    // A machine that gave its own name at pairing, next to one still only known
-    // by its key -- built through `pairedMachineRows` itself, the same
-    // production path `sensoriumd` calls, so the card title and the small
-    // key-fingerprint line beneath it are exactly what a real approved-
-    // devices store produces, named and unnamed.
+    // A machine that gave its own name at pairing, next to one that never gave
+    // one -- built through `pairedMachineRows` itself, the same production path
+    // `sensoriumd` calls, so each row's title is exactly what a real
+    // approved-devices store produces, named and unnamed.
     let namedDeviceKey = Data([0x5D, 0xB7, 0x42, 0xA2, 0x01])
-    let unnamedLegacyDeviceKey = Data([0x5D, 0xB7, 0x42, 0xA2, 0x02])
+    let unnamedLegacyDeviceKey = Data([0x6E, 0xC8, 0x53, 0xB3, 0x02])
     let namedAndUnnamedRows = HostScreenArmingPresentation.pairedMachineRows(
         approvedDevices: [
-            (namedDeviceKey, "kestrel-mbp"),
+            (namedDeviceKey, "kestrel-laptop"),
             (unnamedLegacyDeviceKey, nil)
         ],
         arming: HostScreenArming()
@@ -649,12 +806,7 @@ MainActor.assumeIsolated {
     // read "External Display" alone, told apart here by where they sit
     // relative to the main display, the same disambiguation
     // `sharedDisplaysLine` applies to any pair that collides.
-    let sameNameDisplaysKey = Data([0xEE])
-    let sameNameMainDisplay = DisplaySnapshot(
-        id: 1, pixelWidth: 1512, pixelHeight: 982, modeWidth: 1512, modeHeight: 982,
-        modePixelWidth: 3024, modePixelHeight: 1964, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982),
-        online: true, builtin: true, main: true, vendorNumber: 0x01, modelNumber: 0x01
-    )
+    let sameNameDisplaysKey = Data([0xEE, 0x47, 0x92, 0xC1])
     let sameNameLeftDisplay = DisplaySnapshot(
         id: 2, pixelWidth: 1920, pixelHeight: 1080, modeWidth: 1920, modeHeight: 1080,
         modePixelWidth: 1920, modePixelHeight: 1080, bounds: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
@@ -674,12 +826,12 @@ MainActor.assumeIsolated {
                 armedAt: Date()
             )
         ]),
-        activeDisplays: [sameNameMainDisplay, sameNameLeftDisplay, sameNameRightDisplay]
+        activeDisplays: [builtInDisplay, sameNameLeftDisplay, sameNameRightDisplay]
     )
 
     // An armed machine with no display list to judge from, which leaves the
     // row silent about displays rather than claiming this machine has none.
-    let armedWithoutDisplaysKey = Data([0x33])
+    let armedWithoutDisplaysKey = Data([0x33, 0x8A, 0xF1, 0x62])
     let armedWithoutDisplaysRows = HostScreenArmingPresentation.pairedMachineRows(
         approvedDevices: [(armedWithoutDisplaysKey, "Kestrel Laptop")],
         arming: HostScreenArming(devices: [
@@ -690,6 +842,45 @@ MainActor.assumeIsolated {
             )
         ])
     )
+
+    // An armed machine and a display that exists but cannot be handed to it,
+    // because it is asleep: the notice that says so instead of a list of displays.
+    let asleepDisplay = DisplaySnapshot(
+        id: 1, pixelWidth: 1512, pixelHeight: 982, modeWidth: 1512, modeHeight: 982,
+        modePixelWidth: 3024, modePixelHeight: 1964, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        online: true, asleep: true, builtin: true, main: true, vendorNumber: 0x01, modelNumber: 0x01
+    )
+    let noShareableDisplayRows = HostScreenArmingPresentation.pairedMachineRows(
+        approvedDevices: [(kestrelLaptopKey, "Kestrel Laptop")],
+        arming: kestrelLaptopSharing,
+        activeDisplays: [asleepDisplay]
+    )
+
+    // Many paired machines at once: sharing on and off, a name far longer
+    // than the row, and one machine that never gave a name.
+    let manyMachineNames: [String?] = [
+        "Kestrel Laptop Pro", "Heron Desktop", nil,
+        "Kestrel Laptop Pro Max Studio Edition North Annex Workstation", "Osprey Studio", "Wren Notebook",
+        "Heron Desktop Kitchen", "Plover Mini", "Egret Tower", "Kestrel Laptop Air"
+    ]
+    let manyMachineDevices = manyMachineNames.enumerated().map { index, name in
+        (publicKey: Data([0x40 + UInt8(index), 0x1F, 0x7A, 0xC3, UInt8(index)]), name: name)
+    }
+    let manyMachineArming = HostScreenArming(devices: [0, 2, 3, 4, 7].map { index in
+        HostScreenDeviceArming(
+            devicePublicKey: manyMachineDevices[index].publicKey,
+            deviceName: manyMachineNames[index] ?? "",
+            armedAt: Date(),
+            asksWhenSomeoneIsUsingThisMachine: index == 4
+        )
+    })
+    func manyMachineRows(_ count: Int) -> [HostScreenArmingPresentation.PairedMachineRow] {
+        HostScreenArmingPresentation.pairedMachineRows(
+            approvedDevices: Array(manyMachineDevices.prefix(count)),
+            arming: manyMachineArming,
+            activeDisplays: [builtInDisplay]
+        )
+    }
 
     let hostWindowStates: [(
         String, String, HostOperatorStatus, [HostScreenArmingPresentation.PairedMachineRow]
@@ -706,7 +897,7 @@ MainActor.assumeIsolated {
         ),
         (
             "host-window-3-ready-no-machines-paired",
-            "reachable and ready, nobody connected, no machine has paired yet, Show Pairing Code offered",
+            "reachable and ready, nobody connected, no machine paired, Show Pairing Code offered",
             HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
             noRows
         ),
@@ -728,13 +919,13 @@ MainActor.assumeIsolated {
         ),
         (
             "host-window-6-connected",
-            "a connected client, virtual display only, with the Stop button that ends the session immediately",
+            "a connected client, private desktop only, with the Stop button that ends the session immediately",
             HostOperatorStatus(connection: .serving(peerName: "Kestrel Laptop"), permissions: granted),
             twoPairedRows
         ),
         (
             "host-window-7-connected-host-screen",
-            "a connected client sharing this machine's own host screen, distinct eyebrow and detail from a virtual display",
+            "a connected client sharing this machine's own host screen, distinct eyebrow and detail from a private desktop",
             HostOperatorStatus(
                 connection: .servingHostScreen(peerName: "Kestrel Laptop", displayLabel: "Built-in Display"),
                 permissions: granted
@@ -751,27 +942,20 @@ MainActor.assumeIsolated {
             noRows
         ),
         (
-            "host-window-9-paired-machines-none",
-            "ready, with the Paired machines section showing its own empty state",
-            HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
-            noRows
-        ),
-        (
             "host-window-10-paired-machines-one-blocked",
-            "one paired machine, sharing blocked, the row saying why in plain words on its own line",
+            "one paired machine with Share host screen turned off",
             HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
             onePairedRow
         ),
         (
             "host-window-11-paired-machines-two",
-            "two paired machines, one sharing its host screen, one not yet able to",
+            "two paired machines, one allowed to share host screen and one with sharing turned off",
             HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
             twoPairedRows
         ),
         (
             "host-window-17-paired-machines-named-and-unnamed",
-            "one paired machine titled by the name it gave, with its key on a small line underneath, next to one still"
-                + " only known by its key fingerprint",
+            "one paired machine titled by the name it gave, next to one titled Unnamed machine",
             HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
             namedAndUnnamedRows
         ),
@@ -798,11 +982,91 @@ MainActor.assumeIsolated {
                 permissions: granted
             ),
             twoPairedRows
+        ),
+        (
+            "host-window-26-accessibility-missing",
+            "Accessibility not granted, with the button that opens it, while the host waits for a machine",
+            accessibilityLostStatus,
+            noRows
+        ),
+        (
+            "host-window-27-capture-stopped",
+            "this process can no longer capture anything, saying to quit and open the host again",
+            captureStoppedStatus,
+            noRows
+        ),
+        (
+            "host-window-28-asking-to-pair",
+            "a code shown on its own because a machine asked to pair, with that machine named",
+            askingToPairStatus,
+            noRows
+        ),
+        (
+            "host-window-29-could-not-start-hosting",
+            "hosting stopped with a reason that is neither of the two Tailscale ones, under the generic headline",
+            couldNotStartStatus,
+            noRows
+        ),
+        (
+            "host-window-30-no-display-can-be-shared",
+            "a paired machine allowed to share its host screen while every display here is asleep, so the row says"
+                + " no display can be shared right now",
+            HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
+            noShareableDisplayRows
+        ),
+        (
+            "host-window-33-paired-machines-three",
+            "three paired machines in one card, two sharing host screen and one never named",
+            HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
+            manyMachineRows(3)
+        ),
+        (
+            "host-window-34-paired-machines-ten",
+            "ten paired machines in one card, sharing on and off, one name too long for its row",
+            HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
+            manyMachineRows(10)
         )
     ]
     for (prefix, description, status, rows) in hostWindowStates {
         let controller = hostWindow(status: status)
         controller.updatePairedMachines(rows)
+        write(
+            render(hostWindowContent(controller)),
+            named: "\(prefix).png",
+            state: "HostSetupWindowController — \(description); 360pt wide at the height its content needs;"
+                + " no stream pass, it never leaves the host"
+        )
+    }
+
+    // The Open at login checkbox and the line under it in the two states other
+    // than plainly on or off. The window reads the status through the same
+    // closure `sensoriumd` hands it, so nothing is registered while rendering.
+    let loginItemStates: [(String, String, HostAutoLoginStatus)] = [
+        (
+            "host-window-31-open-at-login-needs-approval",
+            "registered but not yet approved in System Settings, so the checkbox is on and a line says where to approve it",
+            .requiresApproval
+        ),
+        (
+            "host-window-32-open-at-login-not-available",
+            "macOS cannot find this app to register, so the checkbox is off and disabled and a line says so",
+            .notFound
+        )
+    ]
+    for (prefix, description, autoLogin) in loginItemStates {
+        let controller = HostSetupWindowController(
+            status: HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
+            onRevealPairingCode: {},
+            onStop: {},
+            onOpenPermissionSettings: { _ in },
+            tailscaleAppURLLookup: { nil },
+            onOpenTailscaleApp: { _ in },
+            onToggleSharing: { _, _ in },
+            onRemovePairedDevice: { _ in },
+            autoLoginStatus: { autoLogin },
+            installsUpdatesAutomatically: { true }
+        )
+        controller.updatePairedMachines(onePairedRow)
         write(
             render(hostWindowContent(controller)),
             named: "\(prefix).png",
@@ -850,9 +1114,38 @@ MainActor.assumeIsolated {
         write(
             render(hostWindowContent(controller)),
             named: "host-window-15-identity-needs-replacing.png",
-            state: "HostSetupWindowController — Sensorium Host cannot read its own key, showing the Make a new"
-                + " key button; 360pt wide at the height its content"
+            state: "HostSetupWindowController — Sensorium Host cannot read its own key, showing the Make a New"
+                + " Key button; 360pt wide at the height its content"
                 + " needs; no stream pass, it never leaves the host"
+        )
+    }
+
+    // Offer a private desktop is on, but the launch probe found this machine
+    // cannot make one: hosting goes on, and the reason sits under the switch.
+    do {
+        var status = HostOperatorStatus(connection: .hosting(address: "100.64.1.5"), permissions: granted)
+        status.privateDesktopUnavailableReason = HostVirtualDisplayCapability.everyIdentityRefusedReason
+        let controller = HostSetupWindowController(
+            status: status,
+            onRevealPairingCode: {},
+            onStop: {},
+            onOpenPermissionSettings: { _ in },
+            tailscaleAppURLLookup: { nil },
+            onOpenTailscaleApp: { _ in },
+            onToggleSharing: { _, _ in },
+            onRemovePairedDevice: { _ in },
+            autoLoginStatus: { .enabled },
+            offersPrivateDesktop: { true },
+            installsUpdatesAutomatically: { true }
+        )
+        controller.updatePairedMachines(onePairedRow)
+        write(
+            render(hostWindowContent(controller)),
+            named: "host-window-26-private-desktop-unavailable.png",
+            state: "HostSetupWindowController — ready and hosting with Offer a private desktop on, after the launch"
+                + " probe found this machine cannot make one: the reason in warning colour beneath the switch, the"
+                + " status card unchanged; 360pt wide at the height its content needs; no stream pass, it never"
+                + " leaves the host"
         )
     }
 
@@ -892,45 +1185,81 @@ MainActor.assumeIsolated {
         )
     }
 
+    // Distinct from host-window-3, which is a machine that has never run a
+    // session: here the last machine was removed, and the record of its
+    // session stays beneath the empty list.
+    do {
+        let controller = hostWindow(status: HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted))
+        controller.updatePairedMachines(noRows)
+        controller.updateLastHostScreenSession(lastSessionStates[0].2)
+        write(
+            render(hostWindowContent(controller)),
+            named: "host-window-9-paired-machines-none.png",
+            state: "HostSetupWindowController — ready, the Paired machines section showing its empty state after its"
+                + " last machine was removed, the last host-screen session still recorded beneath it; 360pt wide at"
+                + " the height its content needs; no stream pass, it never leaves the host"
+        )
+    }
+
     // A packaged host's Install updates automatically checkbox and the
     // update line under it, in each of the line's states, with the words
-    // `HostUpdateStatusLine` gives them.
+    // `HostUpdateStatusLine` gives them. `checkAnswered` is whether a check
+    // this launch has answered up to date; the line claims that only then.
     let runningHostVersion = UpdateVersion("0.4.0")!
-    let hostUpdateStates: [(String, String, Bool, UpdateStatus)] = [
+    let idleHostStatus = HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted)
+    let hostUpdateStates: [(String, String, Bool, UpdateStatus, Bool, HostOperatorStatus, [HostScreenArmingPresentation.PairedMachineRow])] = [
         (
             "host-window-21-update-up-to-date",
-            "automatic updates on, and the running version is the latest",
+            "automatic updates on, and a check this launch found the running version the latest",
             true,
-            .current
+            .current,
+            true,
+            idleHostStatus,
+            onePairedRow
         ),
         (
             "host-window-22-update-waiting",
-            "a newer version downloaded and checked, waiting until no machine is connected",
+            "a newer version downloaded and checked, waiting because a machine is connected and sharing its host screen",
             true,
-            .waiting(UpdateVersion("0.5.0")!)
+            .waiting(UpdateVersion("0.5.0")!),
+            false,
+            HostOperatorStatus(
+                connection: .servingHostScreen(peerName: "Kestrel Laptop", displayLabel: "Built-in Display"),
+                permissions: granted
+            ),
+            sharingLaptopRow
         ),
         (
             "host-window-23-update-failed",
             "an update that could not install, saying why in plain words and which version keeps running",
             true,
-            .failed(reason: UpdateFailure.readyLate.reason)
+            .failed(reason: UpdateFailure.readyLate.reason),
+            false,
+            idleHostStatus,
+            onePairedRow
         ),
         (
             "host-window-24-update-not-updatable",
             "run from a place it cannot replace itself in, asking to be moved to Applications",
             true,
-            .notUpdatable
+            .notUpdatable,
+            false,
+            idleHostStatus,
+            onePairedRow
         ),
         (
             "host-window-25-automatic-updates-off",
-            "Install updates automatically turned off, the line still saying where the running version stands",
+            "Install updates automatically turned off and no check made this launch, so no update line",
             false,
-            .current
+            .current,
+            false,
+            idleHostStatus,
+            onePairedRow
         )
     ]
-    for (prefix, description, installsAutomatically, updateStatus) in hostUpdateStates {
+    for (prefix, description, installsAutomatically, updateStatus, checkAnswered, status, rows) in hostUpdateStates {
         let controller = HostSetupWindowController(
-            status: HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted),
+            status: status,
             onRevealPairingCode: {},
             onStop: {},
             onOpenPermissionSettings: { _ in },
@@ -941,8 +1270,12 @@ MainActor.assumeIsolated {
             autoLoginStatus: { .enabled },
             installsUpdatesAutomatically: { installsAutomatically }
         )
-        controller.updatePairedMachines(onePairedRow)
-        controller.setUpdateLine(HostUpdateStatusLine.line(for: updateStatus, runningVersion: runningHostVersion))
+        controller.updatePairedMachines(rows)
+        controller.setUpdateLine(HostUpdateStatusLine.line(
+            for: updateStatus,
+            runningVersion: runningHostVersion,
+            upToDateAnswered: checkAnswered
+        ))
         write(
             render(hostWindowContent(controller)),
             named: "\(prefix).png",
@@ -952,24 +1285,45 @@ MainActor.assumeIsolated {
     }
 
     // A paired machine's Rename sheet, drawn where macOS drops a sheet: centred
-    // at the top of the host window's content, over the paired list.
+    // at the top of the host window's content, over the paired list. The
+    // sheet is as deep as the host gives it (`renameSheetHeight`), so its
+    // bottom edge falls between two rows, and the window behind wears the
+    // same scrim the host lays over it.
     do {
         let controller = hostWindow(status: HostOperatorStatus(connection: .hosting(address: "203.0.113.42"), permissions: granted))
         controller.updatePairedMachines(twoPairedRows)
         let windowImage = render(hostWindowContent(controller))
-        let sheet = PairedMachineRenameView(currentName: "Kestrel Laptop", onRename: { _ in }, onCancel: {})
+        let sheet = PairedMachineRenameView(
+            currentName: "Kestrel Laptop",
+            minimumHeight: controller.renameSheetHeight(
+                atLeast: PairedMachineRenameView.naturalHeight(currentName: "Kestrel Laptop")
+            ),
+            onRename: { _ in },
+            onCancel: {}
+        )
         sheet.frame = NSRect(origin: .zero, size: sheet.fittingSize)
         let sheetImage = render(sheet)
+        let dimmedWindow = bitmapContext(width: windowImage.width, height: windowImage.height)
+        let windowFrame = CGRect(x: 0, y: 0, width: windowImage.width, height: windowImage.height)
+        dimmedWindow.draw(windowImage, in: windowFrame)
+        dimmedWindow.setFillColor(
+            CanvasDesign.chromeBg.nsColor.withAlphaComponent(PairedMachineSheetScrim.opacity).cgColor
+        )
+        dimmedWindow.fill(windowFrame)
+        guard let behind = dimmedWindow.makeImage() else {
+            fail("dimming the host window produced no image")
+        }
         write(
-            place(sheetImage, over: windowImage, in: CGRect(
+            place(sheetImage, over: behind, in: CGRect(
                 x: (windowImage.width - sheetImage.width) / 2,
                 y: windowImage.height - sheetImage.height,
                 width: sheetImage.width,
                 height: sheetImage.height
             )),
             named: "host-rename-sheet.png",
-            state: "HostSetupWindowController with PairedMachineRenameView over it — Rename on the first paired"
-                + " machine, the field holding its current name; no stream pass, it never leaves the host"
+            state: "HostSetupWindowController dimmed by its sheet scrim, with PairedMachineRenameView over it — Rename on"
+                + " the first paired machine, the field holding its current name, the sheet's bottom edge between"
+                + " two rows; no stream pass, it never leaves the host"
         )
     }
 
@@ -1047,14 +1401,16 @@ MainActor.assumeIsolated {
         ),
         (
             "host-screen-presence-prompt-2-long-device-name",
-            "Alex Kestrel-Whitfield\u{2019}s Sixteen-Inch Laptop (2024, Space Black)",
+            "Kestrel Field Station Sixteen-Inch Laptop (2024)",
             "Built-in Display",
             "a device name long enough to test the headline's own three-line wrap"
         ),
         (
             "host-screen-presence-prompt-3-long-display-label",
             "Kestrel Laptop",
-            "LG UltraFine 5K Display, connected over Thunderbolt 3 (Left of Built-in Display)",
+            HostScreenArmingPresentation.qualifiedDisplayLabel(
+                "Desk Monitor, connected over Thunderbolt 3", by: "left"
+            ),
             "a display label long enough to test the subtitle's own three-line wrap"
         )
     ]
@@ -1123,7 +1479,7 @@ MainActor.assumeIsolated {
             tailnetIPv4: "100.64.1.7", tailnetIPv6: nil, isOnline: false, isThisMachine: false
         )),
         TailnetDevicePickerRow(peer: TailnetPeer(
-            id: "3", displayName: "iPhone", magicDNSName: nil,
+            id: "3", displayName: "Kestrel Phone", magicDNSName: nil,
             tailnetIPv4: "100.64.1.3", tailnetIPv6: nil, isOnline: false, isThisMachine: false
         ))
     ]
@@ -1165,7 +1521,7 @@ MainActor.assumeIsolated {
             + " address and offers Cancel; every other row stays clickable"
     )
 
-    machinesList.attemptFailed(reason: "no answer")
+    machinesList.attemptFailed(reason: ViewerSessionFailureCopy.rowLine(for: .unreachable, hostLabel: "Workstation"))
     write(
         render(machinesContent(machinesList)),
         named: "viewer-machines-4-failed.png",
@@ -1217,18 +1573,141 @@ MainActor.assumeIsolated {
     )
 
     let longNamed = machinesWindow(hosts: [SavedHost(
-        displayName: "Alexandria-Whitfield-Sinclairs-Laptop-16-inch-M4-Max",
-        host: "alexandria-whitfield-sinclairs-laptop.tail1234.ts.net",
+        displayName: "Kestrel-Field-Station-Long-Range-Research-Notebook",
+        host: "kestrel-field-station-notebook.tail1234.ts.net",
         port: 7777,
         hostPublicKey: Data([4]),
         tlsCertificateHash: Data([4, 4]),
         lastConnectedAt: Date(timeIntervalSince1970: 500)
     )])
+    longNamed.loadTailnet = { .devices([TailnetDevicePickerRow(peer: TailnetPeer(
+        id: "4", displayName: "Kestrel-Field-Station-Long-Range-Research-Notebook",
+        magicDNSName: "kestrel-field-station-notebook.tail1234.ts.net",
+        tailnetIPv4: "100.64.1.11", tailnetIPv6: nil, isOnline: true, isThisMachine: false
+    ))]) }
+    longNamed.showAddAMachine()
+    pumpUntil(
+        { stored("reachability", of: longNamed, as: [Data: Bool].self).isEmpty == false },
+        description: "the tailnet answer behind the long-named row's online note"
+    )
+    longNamed.showList()
     write(
         render(machinesContent(longNamed)),
         named: "viewer-machines-7-long-name.png",
         state: "YourMachinesWindowController with one machine whose name and address are longer than the row"
     )
+
+    let wrappedAddressHost = "kestrel-field-station-notebook-research-annex-building-two.tail1234.ts.net"
+    let wrappedAddress = machinesWindow(hosts: [SavedHost(
+        displayName: "Kestrel Field Station",
+        host: wrappedAddressHost,
+        port: 7777,
+        hostPublicKey: Data([5]),
+        tlsCertificateHash: Data([5, 5]),
+        lastConnectedAt: Date(timeIntervalSince1970: 400)
+    )])
+    wrappedAddress.loadTailnet = { .devices([TailnetDevicePickerRow(peer: TailnetPeer(
+        id: "5", displayName: "Kestrel Field Station", magicDNSName: wrappedAddressHost,
+        tailnetIPv4: "100.64.1.12", tailnetIPv6: nil, isOnline: true, isThisMachine: false
+    ))]) }
+    wrappedAddress.showAddAMachine()
+    pumpUntil(
+        { stored("reachability", of: wrappedAddress, as: [Data: Bool].self).isEmpty == false },
+        description: "the tailnet answer behind the wrapped row's online note"
+    )
+    wrappedAddress.showList()
+    write(
+        render(machinesContent(wrappedAddress)),
+        named: "viewer-machines-8-long-address.png",
+        state: "YourMachinesWindowController with one machine whose address wraps — the dot stays beside its first line"
+    )
+
+    // A row after its Cancel was pressed: the attempt already out has to finish
+    // before the row is free.
+    let stoppingRow = machinesWindow(hosts: [miniHost, studioHost])
+    stoppingRow.connectRequested(hostPublicKey: miniHost.hostPublicKey)
+    stoppingRow.connectStarted(hostPublicKey: miniHost.hostPublicKey)
+    stoppingRow.stopping()
+    write(
+        render(machinesContent(stoppingRow)),
+        named: "viewer-machines-9-stopping.png",
+        state: "YourMachinesWindowController after Cancel on a dialling row — the row says it is stopping until"
+            + " the attempt out has unwound; no stream pass"
+    )
+
+    // Every other line a row can end on, each through the call the app makes:
+    // `attemptFailed` with the words `ViewerSessionFailureCopy.rowLine` gives
+    // the failure, then `stoppedTrying` only for the failures
+    // `ClientReconnectDriver` does not redial. The rest stay on the retrying
+    // line, which is how the app leaves them.
+    let rowFailures: [(String, ViewerSessionFailure, Bool, String)] = [
+        (
+            "unverified-host", .unverifiedHost, true,
+            "the machine answered with a key other than the one saved at pairing; not redialled"
+        ),
+        (
+            "private-desktop-busy", .canvasRefused(reason: CanvasRefusalReason.creationInProgress), false,
+            "the host is opening a private desktop for another connection; redialled"
+        ),
+        (
+            "private-desktop-unavailable", .canvasRefused(reason: CanvasRefusalReason.canvasUnavailable), true,
+            "the host could not open a private desktop at all; not redialled"
+        ),
+        (
+            "private-desktop-not-offered", .canvasRefused(reason: CanvasRefusalReason.canvasNotOffered), true,
+            "the host does not offer a private desktop; not redialled"
+        ),
+        (
+            "private-desktop-unknown-reason", .canvasRefused(reason: "a-reason-this-build-has-never-seen"), false,
+            "a private-desktop refusal this build has never seen, quoted rather than translated; redialled"
+        ),
+        (
+            "version-mismatch", .unexpectedReply, false,
+            "the host replied with something this build does not expect; redialled"
+        ),
+        (
+            "no-identity", .identityMissing, false,
+            "this machine has no identity to present; redialled"
+        ),
+        (
+            "pairing-refused", .pairingRefused(reason: "code-expired"), false,
+            "the host refused the pairing request, in the pairing form's own headline; redialled"
+        ),
+        (
+            "host-screen-declined", .hostScreenRefused(reason: "host-screen-presence-declined"), true,
+            "the person at the host declined to share its screen; not redialled"
+        ),
+        (
+            "stopped-by-host", .stoppedByHost, true,
+            "a person at the host ended the session; not redialled"
+        ),
+        (
+            "screens-asleep", .hostDisplaysAsleep, true,
+            "every screen on the host is asleep and would not wake; not redialled"
+        ),
+        (
+            "capture-unavailable", .hostCaptureUnavailable, false,
+            "the host can no longer get a picture out of its machine; redialled"
+        ),
+        (
+            "unknown", .unknown, false,
+            "an ending nothing could classify; redialled"
+        )
+    ]
+    for (slug, failure, stopsRetrying, description) in rowFailures {
+        let window = machinesWindow(hosts: [miniHost, studioHost])
+        window.connectRequested(hostPublicKey: miniHost.hostPublicKey)
+        window.connectStarted(hostPublicKey: miniHost.hostPublicKey)
+        window.attemptFailed(reason: ViewerSessionFailureCopy.rowLine(for: failure, hostLabel: "Workstation"))
+        if stopsRetrying {
+            window.stoppedTrying()
+        }
+        write(
+            render(machinesContent(window)),
+            named: "viewer-machines-10-row-\(slug).png",
+            state: "YourMachinesWindowController, a row after \(description); no stream pass"
+        )
+    }
 
     // The update line beneath the list, each text taken from the same
     // `ViewerUpdateLine.make` the running viewer calls.
@@ -1379,15 +1858,16 @@ MainActor.assumeIsolated {
         code: String? = nil,
         name: String? = nil
     ) {
-        if let address {
-            stored("addressField", of: controller, as: NSTextField.self).stringValue = address
+        // A typed character leaves the caret after it; assigning the string
+        // would leave a focused field's whole text selected.
+        func type(_ text: String, into fieldName: String) {
+            let field = stored(fieldName, of: controller, as: NSTextField.self)
+            field.stringValue = text
+            field.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
         }
-        if let code {
-            stored("codeField", of: controller, as: NSTextField.self).stringValue = code
-        }
-        if let name {
-            stored("nameField", of: controller, as: NSTextField.self).stringValue = name
-        }
+        if let address { type(address, into: "addressField") }
+        if let code { type(code, into: "codeField") }
+        if let name { type(name, into: "nameField") }
         controller.controlTextDidChange(
             Notification(name: NSControl.textDidChangeNotification, object: nil)
         )
@@ -1429,6 +1909,135 @@ MainActor.assumeIsolated {
             + " — ViewerPairingFailureCopy under the field, and the code kept for another try"
     )
 
+    /// Presses Pair, then waits for the attempt to settle on whatever the
+    /// window's `pair` closure answers.
+    @MainActor
+    func pairAndSettle(_ controller: YourMachinesWindowController) {
+        guard controller.responds(to: submit) else {
+            fail("YourMachinesWindowController does not answer -submit")
+        }
+        controller.perform(submit)
+        pumpUntil(
+            { stored("isPairing", of: controller, as: Bool.self) == false },
+            description: "the pairing attempt to settle"
+        )
+    }
+
+    // Every way pairing can fail other than a wrong code (above), each as the
+    // other machine or the network would answer it.
+    let pairingFailures: [(String, ViewerPairingOutcome, String)] = [
+        ("code-expired", .refused(reason: "code-expired"), "the code expired (wire reason code-expired)"),
+        (
+            "code-already-used", .refused(reason: "code-already-consumed"),
+            "the code was already used (wire reason code-already-consumed)"
+        ),
+        (
+            "too-many-tries", .refused(reason: "code-attempts-exhausted"),
+            "too many wrong tries (wire reason code-attempts-exhausted)"
+        ),
+        (
+            "no-code-showing", .refused(reason: "no-active-code"),
+            "the other machine showing no code (wire reason no-active-code)"
+        ),
+        (
+            "unreadable-request", .refused(reason: "invalid-request"),
+            "the other machine unable to read the request (wire reason invalid-request)"
+        ),
+        (
+            "unknown-refusal", .refused(reason: "a-reason-this-build-has-never-seen"),
+            "a refusal reason this build has never seen, quoted rather than translated"
+        ),
+        ("unreachable", .unreachable, "nothing answering at the address"),
+        ("unverified-host", .unverifiedHost, "an answer that does not prove it is the machine that showed the code"),
+        ("unexpected-reply", .unexpectedReply, "a reply this build does not expect"),
+        ("unknown", .unknown, "an ending nothing could classify")
+    ]
+    for (slug, outcome, description) in pairingFailures {
+        let failing = machinesWindow(hosts: [miniHost]) { _, _ in .failed(outcome) }
+        failing.showCodeStep(for: ViewerPairingDevice(address: "studio.tail1234.ts.net", name: "Studio"))
+        fill(failing, code: "418297")
+        pairAndSettle(failing)
+        write(
+            render(machinesContent(failing)),
+            named: "viewer-add-4b-failed-\(slug).png",
+            state: "YourMachinesWindowController after pairing failed with \(description) — "
+                + "ViewerPairingFailureCopy under the field; a spent code is cleared, an unspent one kept"
+        )
+    }
+
+    // The same attempt while it is out: the button, the fields and the line
+    // above Name all change at once. The `pair` closure never answers.
+    let pairing = machinesWindow(hosts: [miniHost]) { _, _ in
+        try? await Task.sleep(for: .seconds(3600))
+        return .failed(.unknown)
+    }
+    pairing.showCodeStep(for: ViewerPairingDevice(address: "studio.tail1234.ts.net", name: "Studio"))
+    fill(pairing, code: "418297")
+    guard pairing.responds(to: submit) else {
+        fail("YourMachinesWindowController does not answer -submit")
+    }
+    pairing.perform(submit)
+    write(
+        render(machinesContent(pairing)),
+        named: "viewer-add-7-asking-pairing.png",
+        state: "YourMachinesWindowController while the other machine is being asked — the fields are locked, the"
+            + " button reads Pairing\u{2026}, and the line above Name asks the machine to accept this one"
+    )
+
+    // The code step reached from a saved machine's own Pair Again, which says
+    // outright that the saved key will be replaced.
+    let pairAgain = machinesWindow(hosts: [miniHost])
+    pairAgain.beginPairAgain(with: miniHost)
+    write(
+        render(machinesContent(pairAgain)),
+        named: "viewer-add-8-pair-again.png",
+        state: "YourMachinesWindowController on the code step reached from a saved machine's Pair Again — the"
+            + " machine is already known, and a line says pairing again replaces the saved key"
+    )
+
+    // Live validation on the hand-typed address and on the code. The address
+    // line stays the height of its two-line hint, so nothing below it moves.
+    let addressErrors: [(String, String, String)] = [
+        ("viewer-add-5-address-error-implausible", "mini_local", "an address with a character no name has"),
+        ("viewer-add-5b-address-error-scheme", "https://mini.local", "an address typed with a scheme in front")
+    ]
+    for (name, typed, description) in addressErrors {
+        let window = machinesWindow(hosts: [miniHost])
+        window.showCodeStep(for: nil)
+        fill(window, address: typed, code: "418297")
+        write(
+            render(machinesContent(window)),
+            named: "\(name).png",
+            state: "YourMachinesWindowController on the hand-typed address step with \(description) — the message"
+                + " replaces the hint in place and the Pair button stays off"
+        )
+    }
+    let codeErrors: [(String, String, Bool, String)] = [
+        ("viewer-add-6-code-error-letters", "41829a", false, "a letter among the digits"),
+        ("viewer-add-6b-code-error-too-long", "4182975", false, "seven digits"),
+        (
+            "viewer-add-6c-code-short-after-leaving", "418", true,
+            "three digits and the field left, so the count-down now reads as a mistake"
+        )
+    ]
+    for (name, typed, leavesField, description) in codeErrors {
+        let window = machinesWindow(hosts: [miniHost])
+        window.showCodeStep(for: ViewerPairingDevice(address: "mini.tail1234.ts.net", name: "Workstation"))
+        fill(window, code: typed)
+        if leavesField {
+            window.controlTextDidEndEditing(Notification(
+                name: NSControl.textDidEndEditingNotification,
+                object: stored("codeField", of: window, as: NSTextField.self)
+            ))
+        }
+        write(
+            render(machinesContent(window)),
+            named: "\(name).png",
+            state: "YourMachinesWindowController on the code step with \(description) — the message replaces the"
+                + " hint in place and the Pair button stays off"
+        )
+    }
+
     // The viewer's own screen for a key it cannot read: no user ever runs a
     // command, so this offers its fix instead of naming a CLI flag.
     // Constructed but never shown -- `run()` is the only thing that orders
@@ -1439,15 +2048,15 @@ MainActor.assumeIsolated {
     // fire by accident.
     @MainActor
     func identityFailureContent(for failure: ViewerIdentityFailure) -> NSView {
-        let copy = ViewerStartupFailureCopy.copy(for: failure)
+        let prompt = ViewerStartupFailurePrompt.make(for: ViewerStartupFailureCopy.copy(for: failure))
         let controller = ViewerMessageWindowController(
-            eyebrow: "CANNOT START",
-            headline: copy.headline,
-            detail: copy.detail + "\n\n" + copy.replaceConsequence,
-            actionTitle: copy.retryButtonTitle,
+            eyebrow: prompt.eyebrow,
+            headline: prompt.headline,
+            detail: prompt.detail,
+            actionTitle: prompt.tryAgainTitle,
             actionIsDefault: true,
-            secondaryActionTitle: copy.replaceButtonTitle,
-            dismissTitle: "Quit Sensorium"
+            secondaryActionTitle: prompt.replaceTitle,
+            dismissTitle: prompt.quitTitle
         )
         guard let content = stored("window", of: controller, as: NSWindow.self).contentView else {
             fail("the identity-failure window has no content view")
@@ -1456,11 +2065,11 @@ MainActor.assumeIsolated {
     }
     write(
         render(identityFailureContent(for: .unreadable(
-            reason: "the stored key is malformed"
+            reason: IdentityFailureReason.describe(FileDeviceIdentityStoreError.invalidStoredValue)
         ))),
         named: "viewer-identity-1-key-unreadable.png",
         state: "ViewerMessageWindowController for a key file this app cannot read -- the exact defect report"
-            + " -- offering Try again, then Make a new key, instead of naming a CLI flag; no stream pass, it"
+            + " -- offering Try Again, then Make a New Key, instead of naming a CLI flag; no stream pass, it"
             + " never leaves the viewer's own machine"
     )
 
@@ -1470,21 +2079,22 @@ MainActor.assumeIsolated {
         width: CGFloat(canvas.logicalWidth) / 2,
         height: CGFloat(canvas.logicalHeight) / 2
     )
-    // Every state here belongs to a session that has already had a picture in
-    // it: a first dial is reported on the launch window's own row, and this
-    // overlay is never on screen before then.
+    // The session window opens at the first picture, so in the app a first
+    // dial is reported on the launch window's own row. The two connecting
+    // states below are drawn anyway, so the panel's copy for them is still
+    // checked; every later state belongs to a session that has had a picture.
     var viewerStates: [(String, String, ViewerSessionStatus)] = []
 
-    var machine = ViewerSessionStateMachine(hostName: "workstation")
+    var machine = ViewerSessionStateMachine(hostName: "Workstation")
     viewerStates.append(("viewer-status-1-connecting", "first connect, before any frame", machine.status))
     machine.handle(.connectStarted)
 
     // A first attempt that never answers before the retry policy dials
     // again: the connecting panel names which attempt failed and why.
-    var failedFirstConnect = ViewerSessionStateMachine(hostName: "workstation")
+    var failedFirstConnect = ViewerSessionStateMachine(hostName: "Workstation")
     failedFirstConnect.handle(.connectStarted)
     let connectingAfterFailure = failedFirstConnect.handle(
-        .attemptFailed(reasonLine: ViewerSessionFailureCopy.line(for: .unreachable, hostLabel: "workstation"))
+        .attemptFailed(reasonLine: ViewerSessionFailureCopy.panelLine(for: .unreachable, hostLabel: "Workstation"))
     )
     viewerStates.append((
         "viewer-status-1b-connecting-after-failure",
@@ -1534,14 +2144,17 @@ MainActor.assumeIsolated {
         "host-screen-resume-refused"
     ]
     for (index, (slug, reason)) in hostScreenEndedReasons.enumerated() {
-        var endedMachine = ViewerSessionStateMachine(hostName: "workstation")
+        var endedMachine = ViewerSessionStateMachine(hostName: "Workstation")
         if reasonsAfterALiveSession.contains(reason) {
             endedMachine.handle(.connectStarted)
             endedMachine.handle(.canvasReady)
         }
         let status = endedMachine.handle(
             .hostScreenConnectEnded(
-                reasonLine: HostScreenRefusalCopy.line(reason: reason)
+                reasonLine: ViewerSessionFailureCopy.line(
+                    for: .hostScreenRefused(reason: reason), hostLabel: "Workstation"
+                ),
+                screenNeverCameUp: HostScreenRefusalCopy.screenNeverCameUp(reason: reason)
             )
         )
         viewerStates.append((
@@ -1556,7 +2169,7 @@ MainActor.assumeIsolated {
     // it; a long name is the wrap risk that check exists for, so one
     // long-name pass each for two reasons checks the shape most likely to
     // break.
-    let longHostName = "Alexandria-Whitfield-Sinclairs-Laptop-16-inch-M4-Max"
+    let longHostName = "Kestrel-Field-Station-Long-Range-Research-Notebook"
     for (slug, reason) in [
         ("presence-declined", "host-screen-presence-declined"),
         ("not-allowed", "host-screen-not-allowed")
@@ -1564,7 +2177,9 @@ MainActor.assumeIsolated {
         var endedMachine = ViewerSessionStateMachine(hostName: longHostName)
         let status = endedMachine.handle(
             .hostScreenConnectEnded(
-                reasonLine: HostScreenRefusalCopy.line(reason: reason)
+                reasonLine: ViewerSessionFailureCopy.line(
+                    for: .hostScreenRefused(reason: reason), hostLabel: longHostName
+                )
             )
         )
         viewerStates.append((
@@ -1578,11 +2193,11 @@ MainActor.assumeIsolated {
     // see ClientReconnectDriver's own no-auto-redial branch for it -- instead
     // of redialling forever.
     do {
-        var unverifiedMachine = ViewerSessionStateMachine(hostName: "workstation")
+        var unverifiedMachine = ViewerSessionStateMachine(hostName: "Workstation")
         unverifiedMachine.handle(.connectStarted)
         let status = unverifiedMachine.handle(
             .unverifiedHostConnectEnded(
-                reasonLine: ViewerSessionFailureCopy.line(for: .unverifiedHost, hostLabel: "workstation")
+                reasonLine: ViewerSessionFailureCopy.line(for: .unverifiedHost, hostLabel: "Workstation")
             )
         )
         viewerStates.append((
@@ -1591,6 +2206,107 @@ MainActor.assumeIsolated {
             status
         ))
     }
+
+    var privateDesktopOffered = ViewerSessionStateMachine(hostName: "Workstation")
+    viewerStates.append((
+        "viewer-status-16-private-desktop-offered",
+        "host screen unavailable with an explicitly offered private desktop",
+        privateDesktopOffered.handle(.hostScreenConnectEnded(
+            reasonLine: ViewerSessionFailureCopy.line(
+                for: .hostScreenRefused(reason: HostScreenRefusalCopy.noneAvailableReason), hostLabel: "Workstation"
+            ),
+            offersVirtualDisplay: true
+        ))
+    ))
+
+    // A person stopping the redial of a session that had been live, and each
+    // way a live session ends other than a dropped link. Every sentence is the
+    // one `ClientSessionHost` hands the state machine, from the same failure
+    // value it classifies.
+    var stoppedMachine = ViewerSessionStateMachine(hostName: "Workstation")
+    stoppedMachine.handle(.connectStarted)
+    stoppedMachine.handle(.canvasReady)
+    stoppedMachine.handle(.sessionEnded)
+    stoppedMachine.handle(.connectStarted)
+    viewerStates.append((
+        "viewer-status-17-stopped",
+        "the person pressed Cancel while the session was being redialled",
+        stoppedMachine.handle(.stopRequested)
+    ))
+
+    var stoppedByHostMachine = ViewerSessionStateMachine(hostName: "Workstation")
+    stoppedByHostMachine.handle(.connectStarted)
+    stoppedByHostMachine.handle(.canvasReady)
+    viewerStates.append((
+        "viewer-status-18-stopped-by-host",
+        "a person at the host pressed Stop on the live session",
+        stoppedByHostMachine.handle(.stoppedByHost(
+            reasonLine: ViewerSessionFailureCopy.line(for: .stoppedByHost, hostLabel: "Workstation")
+        ))
+    ))
+
+    for (number, slug, failure, description) in [
+        (
+            19, "screens-asleep", ViewerSessionFailure.hostDisplaysAsleep,
+            "the host ended the session because its screens were asleep and would not wake"
+        ),
+        (
+            20, "capture-unavailable", ViewerSessionFailure.hostCaptureUnavailable,
+            "the host ended the session because it could no longer get a picture out of its machine"
+        )
+    ] {
+        var hostEndedMachine = ViewerSessionStateMachine(hostName: "Workstation")
+        hostEndedMachine.handle(.connectStarted)
+        hostEndedMachine.handle(.canvasReady)
+        viewerStates.append((
+            "viewer-status-\(number)-host-ended-\(slug)",
+            description,
+            hostEndedMachine.handle(.hostEnded(
+                reasonLine: ViewerSessionFailureCopy.line(for: failure, hostLabel: "Workstation")
+            ))
+        ))
+    }
+
+    // Two host-screen reasons the loop above leaves out, and the refusal a
+    // host that offers a private desktop gets. Resume-expired follows a live
+    // session, as the resume reasons above do.
+    var resumeExpiredMachine = ViewerSessionStateMachine(hostName: "Workstation")
+    resumeExpiredMachine.handle(.connectStarted)
+    resumeExpiredMachine.handle(.canvasReady)
+    viewerStates.append((
+        "viewer-status-21-ended-resume-expired",
+        "a host-screen connect that could not resume a session that was away too long, reason"
+            + " \"host-screen-resume-expired\"",
+        resumeExpiredMachine.handle(.hostScreenConnectEnded(
+            reasonLine: ViewerSessionFailureCopy.line(
+                for: .hostScreenRefused(reason: "host-screen-resume-expired"), hostLabel: "Workstation"
+            ),
+            screenNeverCameUp: false
+        ))
+    ))
+    var alreadyLiveMachine = ViewerSessionStateMachine(hostName: "Workstation")
+    viewerStates.append((
+        "viewer-status-22-ended-already-live",
+        "a host-screen connect the host refused because it still shows an earlier session as live, reason"
+            + " \"host-screen-already-live\"",
+        alreadyLiveMachine.handle(.hostScreenConnectEnded(
+            reasonLine: ViewerSessionFailureCopy.line(
+                for: .hostScreenRefused(reason: "host-screen-already-live"), hostLabel: "Workstation"
+            )
+        ))
+    ))
+    var declinedWithDesktopMachine = ViewerSessionStateMachine(hostName: "Workstation")
+    viewerStates.append((
+        "viewer-status-23-ended-presence-declined-private-desktop-offered",
+        "a host-screen connect the person at the host declined, on a machine that offers a private desktop"
+            + " instead, reason \"host-screen-presence-declined\"",
+        declinedWithDesktopMachine.handle(.hostScreenConnectEnded(
+            reasonLine: ViewerSessionFailureCopy.line(
+                for: .hostScreenRefused(reason: "host-screen-presence-declined"), hostLabel: "Workstation"
+            ),
+            offersVirtualDisplay: true
+        ))
+    ))
 
     for (prefix, description, status) in viewerStates {
         let overlay = ViewerSessionStatusOverlay()
@@ -1632,8 +2348,8 @@ MainActor.assumeIsolated {
         sustainableScaleCeiling: Double?,
         clampedFromUserChoice: Double? = nil,
         framesPerSecond: Double = 59,
-        appliedFramesPerSecond: Int? = nil,
-        qualityScale: Double? = nil,
+        appliedFramesPerSecond: Int? = 60,
+        qualityScale: Double? = 1.0,
         fidelityLimitReason: String? = nil
     ) -> SurfaceTelemetrySample {
         SurfaceTelemetrySample(
@@ -1670,9 +2386,15 @@ MainActor.assumeIsolated {
     // trend history: 30 ticks, oldest first, so `viewer-hud-1-healthy.png`
     // shows all three sparklines rather than the two-sample minimum.
     let previewHostAddress = "mini.tail1234.ts.net:7777"
+    // A host name too long for the ADDRESS row, whose port has to survive.
+    let previewLongHostAddress = "render-node-west-wing-07.tail1234.ts.net:7777"
     let healthyEndToEndLatencyTrend = (0..<30).map { 20.0 + 3.0 * sin(Double($0) / 4.0) }
     let healthyVideoInBitrateTrend = (0..<30).map { 41_800_000.0 + 2_500_000.0 * sin(Double($0) / 5.0 + 1) }
     let healthyFpsTrend = (0..<30).map { 59.0 - 1.5 * sin(Double($0) / 6.0 + 2) }
+    // The two measurements a session that has drawn a frame always has: the
+    // GPU's completion signal and the hold that steadies the motion.
+    let presentCompletionP50Nanoseconds: Int64 = 900_000
+    let presentationHoldNanoseconds: Int64 = 800_000
 
     let hudStates: [(String, String, SessionHUDSnapshot)] = [
         (
@@ -1686,6 +2408,8 @@ MainActor.assumeIsolated {
                 requestedStreamScale: 2.0,
                 streamScalePreference: .automatic,
                 decoder: .hardwareAccelerated,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
                 hostName: "Workstation",
                 hostAddress: previewHostAddress,
                 endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
@@ -1704,6 +2428,26 @@ MainActor.assumeIsolated {
                 requestedStreamScale: 2.0,
                 streamScalePreference: .automatic,
                 decoder: .hardwareAccelerated,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
+                hostName: "Workstation",
+                hostAddress: previewHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
+            )
+        ),
+        (
+            "viewer-hud-14-no-readings",
+            "a named host that has sent no measurements",
+            SessionHUDSnapshot(
+                surfaceID: 0,
+                availability: .unavailable,
+                clientMetrics: clientMetrics,
+                stream: streamReading(scale: 2.0),
+                requestedStreamScale: 2.0,
+                streamScalePreference: .automatic,
+                decoder: .hardwareAccelerated,
                 hostName: "Workstation",
                 hostAddress: previewHostAddress
             )
@@ -1713,14 +2457,24 @@ MainActor.assumeIsolated {
             "a host that sends neither applied scale nor ceiling — unknown, not held below",
             SessionHUDSnapshot(
                 surfaceID: 0,
-                availability: .fresh(hostSample(appliedStreamScale: nil, sustainableScaleCeiling: nil)),
+                availability: .fresh(hostSample(
+                    appliedStreamScale: nil,
+                    sustainableScaleCeiling: nil,
+                    appliedFramesPerSecond: nil,
+                    qualityScale: nil
+                )),
                 clientMetrics: clientMetrics,
                 stream: streamReading(scale: 2.0),
                 requestedStreamScale: 2.0,
                 streamScalePreference: .automatic,
                 decoder: .hardwareAccelerated,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
                 hostName: "Workstation",
-                hostAddress: previewHostAddress
+                hostAddress: previewHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
             )
         ),
         (
@@ -1734,8 +2488,13 @@ MainActor.assumeIsolated {
                 requestedStreamScale: 2.0,
                 streamScalePreference: .automatic,
                 decoder: .hardwareAccelerated,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
                 hostName: "Workstation",
-                hostAddress: previewHostAddress
+                hostAddress: previewHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
             )
         ),
         (
@@ -1749,8 +2508,13 @@ MainActor.assumeIsolated {
                 requestedStreamScale: 2.0,
                 streamScalePreference: .automatic,
                 decoder: .softwareFallback,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
                 hostName: "Workstation",
-                hostAddress: previewHostAddress
+                hostAddress: previewHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
             )
         ),
         (
@@ -1765,8 +2529,13 @@ MainActor.assumeIsolated {
                 streamScalePreference: .automatic,
                 decoder: .hardwareAccelerated,
                 isPointerCaptured: true,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
                 hostName: "Workstation",
-                hostAddress: previewHostAddress
+                hostAddress: previewHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
             )
         ),
         (
@@ -1788,8 +2557,13 @@ MainActor.assumeIsolated {
                 requestedStreamScale: 2.0,
                 streamScalePreference: .automatic,
                 decoder: .hardwareAccelerated,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
                 hostName: "Workstation",
-                hostAddress: previewHostAddress
+                hostAddress: previewHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
             )
         ),
         (
@@ -1811,8 +2585,13 @@ MainActor.assumeIsolated {
                 requestedStreamScale: 2.0,
                 streamScalePreference: .automatic,
                 decoder: .hardwareAccelerated,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
                 hostName: "Workstation",
-                hostAddress: previewHostAddress
+                hostAddress: previewHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
             )
         ),
         (
@@ -1830,8 +2609,33 @@ MainActor.assumeIsolated {
                 requestedStreamScale: 2.0,
                 streamScalePreference: .fixed(2.0),
                 decoder: .hardwareAccelerated,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
                 hostName: "Workstation",
-                hostAddress: previewHostAddress
+                hostAddress: previewHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
+            )
+        ),
+        (
+            "viewer-hud-13-long-address",
+            "a host address too wide for its row — the middle of the host name gives way and the :7777 port stays whole",
+            SessionHUDSnapshot(
+                surfaceID: 0,
+                availability: .fresh(hostSample(appliedStreamScale: 2.0, sustainableScaleCeiling: nil)),
+                clientMetrics: clientMetrics,
+                stream: streamReading(scale: 2.0),
+                requestedStreamScale: 2.0,
+                streamScalePreference: .automatic,
+                decoder: .hardwareAccelerated,
+                presentCompletionP50Nanoseconds: presentCompletionP50Nanoseconds,
+                presentationHoldNanoseconds: presentationHoldNanoseconds,
+                hostName: "Workstation",
+                hostAddress: previewLongHostAddress,
+                endToEndLatencyTrend: SessionHUDTrend(samples: healthyEndToEndLatencyTrend),
+                videoInBitrateTrend: SessionHUDTrend(samples: healthyVideoInBitrateTrend),
+                fpsTrend: SessionHUDTrend(samples: healthyFpsTrend)
             )
         )
     ]
@@ -1856,17 +2660,23 @@ MainActor.assumeIsolated {
     // are never behind a panel of numbers. Both are reproduced here rather
     // than asserted, because the real placement needs a window server.
     @MainActor
-    func hudOverCanvas(status: ViewerSessionStatus?) -> CGImage {
+    func hudOverCanvas(status: ViewerSessionStatus?, size: NSSize? = nil, scrolledToBottom: Bool = false) -> CGImage {
+        let viewportSize = size ?? viewerSize
         // The pin, resolved by Auto Layout exactly as the window controller
         // resolves it, so the offset below is measured rather than assumed.
-        let container = NSView(frame: NSRect(origin: .zero, size: viewerSize))
+        let container = NSView(frame: NSRect(origin: .zero, size: viewportSize))
+        NSLayoutConstraint.activate([
+            container.widthAnchor.constraint(equalToConstant: viewportSize.width),
+            container.heightAnchor.constraint(equalToConstant: viewportSize.height)
+        ])
         let pinned = SessionHUDView()
         pinned.apply(session: status ?? liveSession)
         pinned.apply(telemetry: hudStates[1].2)
         container.addSubview(pinned)
         NSLayoutConstraint.activate([
             pinned.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: ViewerDesign.Space.xs),
-            pinned.topAnchor.constraint(equalTo: container.topAnchor, constant: ViewerDesign.Space.xs)
+            pinned.topAnchor.constraint(equalTo: container.topAnchor, constant: ViewerDesign.Space.xs),
+            pinned.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -ViewerDesign.Space.xs)
         ])
         container.layoutSubtreeIfNeeded()
         // Rendered on its own and placed, rather than cached as a subview:
@@ -1878,28 +2688,41 @@ MainActor.assumeIsolated {
         // The same status the overlay gets: the window hands both the one
         // state, so a preview that gave the HUD a live session behind a lost
         // one depicted a screen the product cannot produce.
-        let hud = SessionHUDView()
-        hud.apply(session: status ?? liveSession)
-        hud.apply(telemetry: hudStates[1].2)
-        hud.layoutSubtreeIfNeeded()
-        hud.frame = NSRect(origin: .zero, size: hud.fittingSize)
-        let panel = render(hud)
+        if scrolledToBottom {
+            let scroll = stored("scrollView", of: pinned, as: NSScrollView.self)
+            if let document = scroll.documentView {
+                document.scroll(NSPoint(x: 0, y: document.frame.height))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+        }
+        let panel = render(pinned)
         // Backing pixels per point, read off the render rather than assumed.
-        let scale = CGFloat(panel.width) / hud.frame.width
+        let scale = CGFloat(panel.width) / pinned.frame.width
         let frame = syntheticFrame(
-            width: Int(viewerSize.width * scale),
-            height: Int(viewerSize.height * scale)
+            width: Int(viewportSize.width * scale),
+            height: Int(viewportSize.height * scale)
         )
         var canvas = place(panel, over: frame, in: CGRect(
             x: pinned.frame.minX * scale,
             y: pinned.frame.minY * scale,
-            width: hud.frame.width * scale,
-            height: hud.frame.height * scale
+            width: pinned.frame.width * scale,
+            height: pinned.frame.height * scale
         ))
         if let status {
             let overlay = ViewerSessionStatusOverlay()
-            overlay.frame = NSRect(origin: .zero, size: viewerSize)
+            overlay.frame = NSRect(origin: .zero, size: viewportSize)
             overlay.apply(status)
+            // What `ClientCanvasWindowController` hands it while the HUD is shown.
+            overlay.leadingKeepClear = CGFloat(SessionHUDClearance.keepClear)
+            overlay.layoutSubtreeIfNeeded()
+            let panelFrame = stored("panel", of: overlay, as: NSView.self).frame
+            let room = viewportSize.width - SessionHUDClearance.keepClear
+            if room >= panelFrame.width, panelFrame.minX < pinned.frame.maxX {
+                fail(
+                    "the status panel starts at x=\(panelFrame.minX), over the HUD that ends at x=\(pinned.frame.maxX),"
+                        + " though the canvas has \(room)pt beside the HUD for its \(panelFrame.width)pt"
+                )
+            }
             canvas = composite(render(overlay), over: canvas)
         }
         return canvas
@@ -1911,14 +2734,21 @@ MainActor.assumeIsolated {
         state: "SessionHUDView pinned to the canvas view's top-left corner, \(Int(ViewerDesign.Space.xs))pt in,"
             + " over a synthetic frame — a live session shows no status overlay"
     )
+    for (name, scrolled) in [("top", false), ("bottom", true)] {
+        write(
+            hudOverCanvas(status: nil, size: NSSize(width: 960, height: 360), scrolledToBottom: scrolled),
+            named: "viewer-hud-12-short-window-\(name).png",
+            state: "SessionHUDView in a short window, scrolled to the \(name) of its readings"
+        )
+    }
     var lostMachine = ViewerSessionStateMachine(hostName: "Workstation")
     lostMachine.handle(.connectStarted)
     lostMachine.handle(.canvasReady)
     write(
         hudOverCanvas(status: lostMachine.handle(.gaveUp)),
         named: "viewer-hud-7-under-session-panel.png",
-        state: "the same HUD with a lost session over it — the status panel and its buttons are above the"
-            + " HUD, never behind it"
+        state: "the same HUD with a lost session over it — the status panel and its buttons sit in the room"
+            + " to the right of the HUD, above it in z-order but never over it"
     )
 
     // ViewerTransientNoticeView: the banner a "Displays" increase refusal
@@ -1930,7 +2760,7 @@ MainActor.assumeIsolated {
         (
             "viewer-notice-1-host-screen-active",
             "host-screen-session-active",
-            "a host-screen session's own cap on a second display"
+            "a host-screen session's own cap on adding another private desktop"
         ),
         (
             "viewer-notice-2-exceeds-host-limit",
@@ -1955,7 +2785,7 @@ MainActor.assumeIsolated {
     ]
     for (prefix, reason, description) in noticeStates {
         let notice = ViewerTransientNoticeView()
-        notice.show(DisplayCountRefusalCopy.line(reason: reason, hostLabel: "workstation"))
+        notice.show(DisplayCountRefusalCopy.line(reason: reason, hostLabel: "Workstation"))
         notice.layoutSubtreeIfNeeded()
         notice.frame = NSRect(origin: .zero, size: notice.fittingSize)
         write(
@@ -1963,6 +2793,81 @@ MainActor.assumeIsolated {
             named: "\(prefix).png",
             state: "ViewerTransientNoticeView — \(description); shown as a banner over the canvas, drawn on"
                 + " the viewer's own machine; no stream pass"
+        )
+    }
+
+    // The same banner for the other two things that refuse a request over a
+    // picture that is still live: a screen resolution change the host would not
+    // make, and a clipboard that was not shared. The window hands both to the
+    // view the refused Displays request uses, so these are that view too.
+    let modeNoticeStates: [(String, String, String)] = [
+        (
+            "viewer-notice-6-screen-mode-failed",
+            HostScreenModeRefusalReason.failed,
+            "the host's change of its screen's resolution failed and it went back to what it had"
+        ),
+        (
+            "viewer-notice-7-screen-mode-unknown",
+            HostScreenModeRefusalReason.unknown,
+            "the resolution asked for is no longer one the host's screen offers"
+        ),
+        (
+            "viewer-notice-8-screen-mode-not-live",
+            HostScreenModeRefusalReason.notLive,
+            "the host is no longer showing this machine its screen"
+        ),
+        (
+            "viewer-notice-9-screen-mode-unrecognised-reason",
+            "a-reason-this-build-has-never-seen",
+            "a reason this build has never seen, quoted verbatim rather than translated"
+        )
+    ]
+    for (prefix, reason, description) in modeNoticeStates {
+        let notice = ViewerTransientNoticeView()
+        notice.show(HostScreenRefusalCopy.modeRefusalLine(reason: reason, hostLabel: "Workstation"))
+        notice.layoutSubtreeIfNeeded()
+        notice.frame = NSRect(origin: .zero, size: notice.fittingSize)
+        write(
+            render(notice),
+            named: "\(prefix).png",
+            state: "ViewerTransientNoticeView — a refused change of the host screen's resolution, \(description);"
+                + " shown as a banner over the canvas, drawn on the viewer's own machine; no stream pass"
+        )
+    }
+
+    let clipboardNoticeStates: [(String, ClipboardRefusal, String)] = [
+        (
+            "viewer-notice-10-clipboard-too-large",
+            .tooLarge(
+                byteCount: ClipboardPolicy.maximumContentBytes + 1,
+                limit: ClipboardPolicy.maximumContentBytes
+            ),
+            "a copy one byte over the limit, which the size rounding keeps from reading as the limit itself"
+        ),
+        (
+            "viewer-notice-11-clipboard-private",
+            .excludedType,
+            "a copy the app that made it marked private, or a file"
+        ),
+        (
+            "viewer-notice-12-clipboard-unsupported",
+            .unsupportedContent,
+            "a copy that is neither text nor an image"
+        )
+    ]
+    for (prefix, refusal, description) in clipboardNoticeStates {
+        guard let line = ClipboardRefusalCopy.line(for: refusal) else {
+            fail("\(prefix) has no clipboard notice line")
+        }
+        let notice = ViewerTransientNoticeView()
+        notice.show(line)
+        notice.layoutSubtreeIfNeeded()
+        notice.frame = NSRect(origin: .zero, size: notice.fittingSize)
+        write(
+            render(notice),
+            named: "\(prefix).png",
+            state: "ViewerTransientNoticeView — a clipboard that was not shared, \(description); shown as a banner"
+                + " over the canvas, drawn on the viewer's own machine; no stream pass"
         )
     }
 
@@ -1980,7 +2885,7 @@ MainActor.assumeIsolated {
         let container = NSView(frame: NSRect(origin: .zero, size: viewerSize))
         let strip = pinned
             ? ShortcutStripView(hostName: "Workstation", pinMemoryStore: InMemoryShortcutStripPinMemoryStore(isPinned: true))
-            : ShortcutStripView(hostName: "Workstation")
+            : ShortcutStripView(hostName: "Workstation", pinMemoryStore: InMemoryShortcutStripPinMemoryStore(isPinned: false))
         container.addSubview(strip)
         NSLayoutConstraint.activate([
             strip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -2078,7 +2983,9 @@ lines += [
     "The Displays-menu refusal banner (ViewerTransientNoticeView) gets the same",
     "one-pass, no-stream-pass treatment for the same reason -- it is drawn on",
     "the viewer's own machine -- but at its own fitting size, which is not fixed:",
-    "it grows and wraps with the sentence it shows.",
+    "it grows and wraps with the sentence it shows. The same view carries the",
+    "refused screen-resolution changes (viewer-notice-6 to 9) and the clipboard",
+    "that was not shared (viewer-notice-10 to 12).",
     "",
     "non-bg is the fraction of pixels that differ from the most common colour:",
     "the check that the file is a picture and not one flat rectangle.",
@@ -2102,6 +3009,10 @@ lines += [
     "  content is ViewerMenuPlan.pointerCaptureTitle, ClipboardSharingToggle,",
     "  DisplayScaleMenuPlan, DisplayCountMenuPlan, and ScreenMenuPlan, all pure and",
     "  covered by SensoriumClientTestRunner.",
+    "  The Make a new key? confirmation (ViewerNewKeyAlert) -- an NSAlert, whose",
+    "  background, text colour and buttons are drawn by macOS around a window",
+    "  that is never shown, so an offscreen draw of it is a folder icon and nothing",
+    "  else. Its words are ViewerNewKeyConfirmation's.",
     "  The Sensorium menu's Check for Updates\u{2026} and Check for Updates",
     "  Automatically, for the same reason. ViewerMenuPlan builds both from",
     "  ViewerMenuBarState.checksForUpdatesAutomatically, and SensoriumClientTestRunner",

@@ -135,6 +135,12 @@ nonisolated final class FakeViewerSessionWindow: ViewerSessionWindow, @unchecked
         return closes
     }
 
+    var hasDecodedFrameHandler: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return decodedFrameHandler != nil
+    }
+
     // SessionCanvasWindow
 
     func startDecoding(
@@ -199,6 +205,8 @@ nonisolated final class FakeViewerSessionWindow: ViewerSessionWindow, @unchecked
 
     func updateDisplayCount(_ count: Int) {}
     func updateIsHostScreenSession(_ isHostScreenSession: Bool) {}
+    private(set) var macOSShortcutsAvailable = true
+    func updateMacOSShortcutsAvailable(_ available: Bool) { macOSShortcutsAvailable = available }
     func updateScreenMenu(displays: [HostScreenListEntry], selectedToken: Data?, canvasAvailable: Bool) {}
     func updateHostScreenModes(_ modes: [HostScreenModeEntry], currentModeID: String?) {}
     func updateStartTargetPreference(_ preference: StartTarget) {}
@@ -329,13 +337,17 @@ actor GatedControlConnection: ClientControlConnection {
     /// Once set, every send parks and never returns, as a write to a peer that
     /// has already gone does. `close()` deliberately leaves them parked.
     private var stallsSends = false
+    private var stalledSendContinuations: [CheckedContinuation<Void, Never>] = []
+    var stalledSendCount: Int { stalledSendContinuations.count }
     func stallSends() { stallsSends = true }
     func send(_ message: SensoriumMessage) async throws { await parkIfStalled() }
     func send(_ packet: SensoriumTransportPacket) async throws { await parkIfStalled() }
 
     private func parkIfStalled() async {
         if stallsSends {
-            await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+            await withCheckedContinuation { continuation in
+                stalledSendContinuations.append(continuation)
+            }
         }
     }
 
@@ -406,13 +418,26 @@ private struct ViewerApplicationHarness {
 
     /// Lets the controller's own task run until something it was asked for has
     /// happened. Every check below is the end of a chain of awaits, not a
-    /// fixed delay.
-    func settle(until condition: @MainActor () -> Bool) async -> Bool {
-        for _ in 0..<600 {
-            if condition() { return true }
+    /// fixed delay. The ten-second ceiling only bounds a genuine failure; a
+    /// loaded CI machine can take seconds to schedule the chain.
+    func settle(until condition: @MainActor () async -> Bool) async -> Bool {
+        for _ in 0..<2000 {
+            if await condition() { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }
-        return condition()
+        return await condition()
+    }
+
+    func reportFirstDecodedFrame(in window: FakeViewerSessionWindow) async {
+        expect(
+            await settle(until: { !window.appliedStatuses.isEmpty }),
+            "and the connect is reported to it"
+        )
+        expect(
+            await settle(until: { window.hasDecodedFrameHandler }),
+            "the decoder observer is installed before reporting the first picture"
+        )
+        window.reportDecodedFrame()
     }
 }
 
@@ -443,6 +468,7 @@ func testViewerApplicationTests() async {
     await testViewerApplicationEnterURLSelectsWithoutDialling()
     await testViewerApplicationBareEnterURLIsTheEnterVerb()
     await testRedialAfterUnreachableFirstDialStillReachesHostScreen()
+    await testScreenMenuSwitchesToAnotherPhysicalMonitor()
     await testRowClickAfterUnreachableKeepsDiallingUntilHostAnswers()
     await testRedialAfterRequestWasSentWithoutTicketStops()
     await testRedialAfterLiveSessionDropPresentsHeldTicket()
@@ -572,15 +598,7 @@ private func testViewerApplicationLiveSessionAndHostEnding() async {
     ))
 
     let connection = GatedControlConnection(responses: [
-        .control(.hostScreenRefused(reason: "host-screen-not-armed")),
-        .control(.canvasReady(
-            displayID: 42,
-            logicalWidth: 1920,
-            logicalHeight: 1200,
-            hostSignature: signature,
-            surfaceID: 0,
-            hostName: "Studio Mac"
-        ))
+        .control(.hostScreenRefused(reason: "host-screen-not-armed"))
     ])
     let harness = ViewerApplicationHarness(directory: directory) { connection }
     defer { harness.cleanUp() }
@@ -601,7 +619,25 @@ private func testViewerApplicationLiveSessionAndHostEnding() async {
     )
     expect(window.showCount == 0, "and it is not on screen before there is a picture in it")
 
-    window.reportDecodedFrame()
+    // Hold the signed reply until the frame reporter has started: a connect
+    // status is already visible, but the runner cannot install its decoder
+    // observer until this reply has been verified.
+    var reportingStarted = false
+    let firstPicture = Task { @MainActor in
+        reportingStarted = true
+        await harness.reportFirstDecodedFrame(in: window)
+    }
+    expect(await harness.settle(until: { reportingStarted }), "the first-picture reporter starts")
+    expect(!window.hasDecodedFrameHandler, "the decoder observer is absent while canvasReady is withheld")
+    await connection.push(.control(.canvasReady(
+        displayID: 42,
+        logicalWidth: 1920,
+        logicalHeight: 1200,
+        hostSignature: signature,
+        surfaceID: 0,
+        hostName: "Studio Mac"
+    )))
+    await firstPicture.value
     expect(
         await harness.settle(until: { window.showCount > 0 }),
         "the canvas window goes on screen at the first picture"
@@ -610,7 +646,10 @@ private func testViewerApplicationLiveSessionAndHostEnding() async {
         window.appliedStatuses.contains(where: { $0.phase == ViewerSessionPhase.live }),
         "and the window is told the session is live"
     )
-    expect(harness.launch.hideCount > 0, "and the launch window steps aside")
+    expect(
+        await harness.settle(until: { harness.launch.hideCount > 0 }),
+        "and the launch window steps aside"
+    )
     expect(
         window.appliedTitles.contains(ViewerWindowTitle.resolve(
             hostMachineName: "Studio Mac", savedHost: "studio.tail1234.ts.net", fallback: "Studio"
@@ -625,13 +664,13 @@ private func testViewerApplicationLiveSessionAndHostEnding() async {
             + "\(String(describing: window.appliedStatuses.last?.eyebrow))"
     )
     expect(
-        window.appliedStatuses.last?.detail == ViewerSessionFailureCopy.line(
+        window.appliedStatuses.last.map({ unbound($0.detail) }) == unbound(ViewerSessionFailureCopy.line(
             for: .stoppedByHost, hostLabel: "Studio"
-        ),
+        )),
         "with the host's own reason line, got \(String(describing: window.appliedStatuses.last?.detail))"
     )
     expect(
-        window.appliedStatuses.last?.headline == "Stopped at Studio.",
+        window.appliedStatuses.last.map({ unbound($0.headline) }) == "Stopped at Studio.",
         "and a headline naming the machine that stopped it, got "
             + "\(String(describing: window.appliedStatuses.last?.headline))"
     )
@@ -688,11 +727,7 @@ private func withHostStoppedSessionWhoseSendsStall(
         "the canvas window is built for the attempt"
     )
     let window = harness.windowFactory.made[0]
-    expect(
-        await harness.settle(until: { !window.appliedStatuses.isEmpty }),
-        "and the connect is reported to it"
-    )
-    window.reportDecodedFrame()
+    await harness.reportFirstDecodedFrame(in: window)
     expect(
         await harness.settle(until: { window.showCount > 0 }),
         "the canvas window goes on screen at the first picture"
@@ -701,8 +736,12 @@ private func withHostStoppedSessionWhoseSendsStall(
     await connection.stallSends()
     await connection.push(.control(.goodbye(reason: GoodbyeReason.stoppedByHost)))
     expect(
-        await harness.settle(until: { window.appliedStatuses.last?.headline == "Stopped at Studio." }),
+        await harness.settle(until: { window.appliedStatuses.last.map({ unbound($0.headline) }) == "Stopped at Studio." }),
         "the panel says the host stopped it, got \(String(describing: window.appliedStatuses.last?.headline))"
+    )
+    expect(
+        await harness.settle(until: { await connection.stalledSendCount > 0 }),
+        "the viewer has an outstanding send before the panel action"
     )
     await body(harness, window, connection)
 }
@@ -859,7 +898,7 @@ actor UnreachableThenScriptedConnection: ClientControlConnection {
     func close() async {}
 }
 
-private func hostScreenScript() -> [SensoriumTransportPacket] {
+private func hostScreenScript(inputFeatures: [String] = []) -> [SensoriumTransportPacket] {
     let entry = HostScreenListEntry(
         opaqueToken: Data([0x0A]), label: "Built-in Display",
         logicalWidth: 1512, logicalHeight: 982, backingScale: 2.0, isBuiltin: true,
@@ -869,7 +908,8 @@ private func hostScreenScript() -> [SensoriumTransportPacket] {
         .control(.hostScreenList(displays: [entry], canvasAvailable: false)),
         .control(.hostScreenReady(
             geometry: SessionSurfaceGeometry(logicalWidth: 1512, logicalHeight: 982, backingScale: 2.0),
-            resumeTicket: Data([0x66])
+            resumeTicket: Data([0x66]),
+            inputFeatures: inputFeatures
         ))
     ]
 }
@@ -882,7 +922,9 @@ private func testRedialAfterUnreachableFirstDialStillReachesHostScreen() async {
     let ledger = StartLedger(failingStarts: 1)
     let made = ConnectionsMade()
     let harness = ViewerApplicationHarness {
-        let c = UnreachableThenScriptedConnection(ledger: ledger, responses: hostScreenScript())
+        let c = UnreachableThenScriptedConnection(
+            ledger: ledger, responses: hostScreenScript(inputFeatures: [HostInputFeature.macOSShortcutsUnavailable])
+        )
         made.append(c)
         return c
     }
@@ -900,9 +942,58 @@ private func testRedialAfterUnreachableFirstDialStillReachesHostScreen() async {
         "the redial after an unreachable first dial asks the host for its screen -- "
             + "starts=\(ledger.value), hostScreenRequest sent=\(requested), row=\(harness.launch.attemptFailures.map(\.reason))"
     )
+    expect(
+        await harness.settle(until: { harness.windowFactory.made.first?.macOSShortcutsAvailable == false }),
+        "the live host's input features reach the window after reconnecting"
+    )
     harness.launch.onCloseRequested?()
     _ = await harness.settle(until: { harness.eventLoop.stopCount == 1 })
     print("PASS: redial after unreachable first dial")
+}
+
+@MainActor
+private func testScreenMenuSwitchesToAnotherPhysicalMonitor() async {
+    let ledger = StartLedger(failingStarts: 0)
+    let made = ConnectionsMade()
+    let harness = ViewerApplicationHarness {
+        let generation = UInt8(truncatingIfNeeded: made.all.count + 1)
+        let screens = [UInt8(1), 2].map { index in
+            HostScreenListEntry(
+                opaqueToken: Data([generation, index]), label: "Monitor \(index)",
+                logicalWidth: 1920, logicalHeight: 1080, backingScale: 1, isBuiltin: false,
+                displayIdentity: "00000000-0000000\(index)"
+            )
+        }
+        let connection = UnreachableThenScriptedConnection(ledger: ledger, responses: [
+            .control(.hostScreenList(displays: screens, canvasAvailable: false)),
+            .control(.hostScreenReady(
+                geometry: SessionSurfaceGeometry(logicalWidth: 1920, logicalHeight: 1080, backingScale: 1),
+                resumeTicket: Data([generation])
+            ))
+        ])
+        made.append(connection)
+        return connection
+    }
+    defer { harness.cleanUp() }
+    let machine = savedTestMachine(hostPublicKey: Data([7]))
+    harness.store.save(machine)
+    await harness.viewer.run(arguments: [])
+    expect(await harness.settle(until: { harness.launch.showCount > 0 }), "the launch window is shown")
+    harness.launch.onConnect?(machine)
+    expect(await harness.settle(until: { !harness.windowFactory.made.isEmpty }), "the session window is built")
+    let window = harness.windowFactory.made[0]
+    await harness.reportFirstDecodedFrame(in: window)
+    expect(await harness.settle(until: { window.showCount > 0 }), "the first screen is live")
+    expect(window.macOSShortcutsAvailable, "an older host keeps its default shortcuts")
+    window.onSelectRealScreen?(Data([1, 2]))
+    expect(await harness.settle(until: {
+        guard made.all.count == 2, let second = made.all.last else { return false }
+        return await second.sentMessages.contains(.hostScreenRequest(token: Data([2, 2]), resumeTicket: nil))
+    }), "the user's switch dials with the target's fresh token and no previous screen's resume ticket")
+    expect(harness.windowFactory.made.count == 1, "switching reuses the viewer window")
+    window.onCloseRequested?()
+    expect(await harness.settle(until: { harness.eventLoop.stopCount == 1 }), "closing ends the viewer")
+    print("PASS: Screen menu switches the physical monitor using the new connection's token")
 }
 
 /// The row the stop leaves behind. Each click is the person asking; while

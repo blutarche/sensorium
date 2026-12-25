@@ -135,7 +135,9 @@ Both the hello and the pairing-request transcripts are at `v2`: their field list
 
 `pointerMoved`, `pointerMovedRelative` (raw unaccelerated deltas, sent only while the client has captured the pointer), `pointerButton`, `scrolled`, `key`, `releaseAllInput`, `pointerCaptureChanged(isCaptured)`. Coordinates are canvas logical points with the origin at the **top left**. AppKit's opposite convention is flipped once, on the client. `key.keyCode` is the macOS virtual keycode of the physical key, and a viewer on another platform translates its own scancodes into that space before sending. Validated on both sides: coordinates must be finite and inside 1920×1200, and scroll deltas finite and within ±10000. Modifier bits outside the four forwarded modifiers are masked off, not refused. The key is applied with the modifiers this build knows, so a key-up is never lost over a bit a newer peer added.
 
-`key.capsLock` is whether Caps Lock is on at the viewer as that key goes down or up. It is the viewer's state, not a press of the Caps Lock key. The macOS viewer reads it from the key event's own flags. The Linux viewer reads xkb's locked Lock modifier after it has applied that key. While the last state a session was sent is on, the host posts each key with the Alpha Shift flag, so apps type capitals. The host's own Caps Lock is never changed. A key without the field takes the last state that session was sent. The shortcut strip's keys, which the viewer makes up itself, are sent that way. Keys from a viewer that never sends the field are posted exactly as before. The state is reset when the session ends. A host that predates the field skips it, as it skips any field it does not know inside `input`.
+`key.capsLock` is whether Caps Lock is on at the viewer as that key goes down or up. It is the viewer's state, not a press of the Caps Lock key. The macOS viewer reads it from the key event's own flags. The Linux viewer reads xkb's locked Lock modifier after it has applied that key. While the last state a session was sent is on, the macOS host posts each key with the Alpha Shift flag, so apps type capitals. The host's own Caps Lock is never changed. A key without the field takes the last state that session was sent. The shortcut strip's keys, which the viewer makes up itself, are sent that way. Keys from a viewer that never sends the field are posted exactly as before. The state is reset when the session ends. A host that predates the field skips it, as it skips any field it does not know inside `input`.
+
+The Linux host holds Shift around letter keys while the viewer's Caps Lock is on. The RemoteDesktop portal cannot read the host keyboard's Caps Lock state. If the host keyboard's Caps Lock is also on, the two effects cancel and those letters are lower case.
 
 `scrolled.deltaX` and `deltaY` are always points. A mouse wheel that scrolls by lines also sends `lineDeltaX` and `lineDeltaY`, both together, in lines. The macOS viewer sends the lines AppKit reports for a scroll without precise deltas, already accelerated by the viewer's system, and sends 10 points per line beside them. The Linux viewer sends a wheel's `axis_value120` divided by 120, so a high-resolution wheel's partial notch is a fraction of a line. A trackpad scroll never carries lines. A host given both posts a line scroll: the whole lines, toward zero, in the wheel fields and the exact lines in the fixed-point fields. Phases go on it as on a point scroll. Without both, the host posts the points in pixels, as before. Lines must be finite and within ±1000, the points bound at 10 points per line, or the event is refused. A host that predates the fields skips them and scrolls by the points.
 
@@ -143,11 +145,12 @@ Both the hello and the pairing-request transcripts are at `v2`: their field list
 
 ### Input features
 
-`canvasReady` and `hostScreenReady` carry `inputFeatures`, a list of plain strings naming input the host accepts beyond what every host does. It is absent when the list is empty, which is also what a host that predates the field sends. A viewer ignores a string it does not know. The viewer reads the list on every connection, a silent resume included, and never stores it, because the host at the same address may be a different build next time. The list is not part of any signed transcript.
+`canvasReady` and `hostScreenReady` carry `inputFeatures`, a list of plain strings describing host input capabilities. It is absent when the list is empty, which is also what a host that predates the field sends. A viewer ignores a string it does not know. The viewer reads the list on every connection, a silent resume included, and never stores it, because the host at the same address may be a different build next time. The list is not part of any signed transcript.
 
 | String | Meaning |
 |---|---|
 | `backForwardButtons` | The host posts `back` and `forward`. A viewer sends neither, press or release, to a host that does not list this, and never sends another button in their place. It also never sends a release whose press it did not send on this connection |
+| `macOSShortcutsUnavailable` | The viewer hides the shortcut strip whose buttons send macOS chords. Ordinary forwarded input remains available |
 
 ## Streamed resolution
 
@@ -165,6 +168,22 @@ The scale is not rounded to a step, so the picture is encoded at exactly the siz
 A host-screen session honours it too. The live surface is then the host screen, not a canvas, and the scale is a fraction of that display's own logical size: a 3840×1926 drawable over a 2560×1440 host screen is 1.3375, encoded at 3424×1926. Two further ceilings bound it. The first is the display's backing scale, because there is no further pixel to encode past it. The second is the largest frame the host's hardware H.264 encoder accepts. The lower of the two wins, and a person's own fixed choice of scale is held at the same two.
 
 The host debounces. It follows a drawable once no newer `viewerDrawableSize` has arrived for that surface for 250 ms, or for 2 s when the drawable shrank by at most 0.25 of scale, so a strip of controls that shows and hides does not rebuild the encoder each time. It then applies the latest report, never an intermediate one, and rebuilds only when the encoded size would change. A person's own choice of scale settles after 350 ms. A rebuild replaces the capture and encode path, the `VTCompressionSession` and its H.264 SPS/PPS. The client learns new parameter sets from the `codecConfiguration` a keyframe carries. The host refuses any delta of a new generation before its keyframe.
+
+### While the picture moves
+
+A large stream is sent smaller while the picture moves, and whole again once it settles. Encoding fewer pixels keeps scrolling and dragging at the frame rate.
+
+| Rule | Value |
+|---|---|
+| Which streams | Those of at least 1.5 times 1920×1080 pixels |
+| Size while moving | Scaled down to about 1920×1080 pixels, same aspect ratio |
+| Broad change | A captured frame that changes at least 10% of the picture |
+| Moving starts | A broad change within 250 ms of the viewer scrolling or moving the pointer with a button held, or 4 broad changes in a row, each within 50 ms of the last |
+| Settled | 500 ms after the last broad change. The host then sends the last captured picture again at full size |
+
+The host keeps a second encoder warm at the moving size, so a switch rebuilds nothing on the host. Each switch starts with a keyframe whose `codecConfiguration` carries the other size, and the viewer replaces its decoder as for any other new configuration. A short burst of change does not switch. A 300 ms pause between two scrolls does not switch back.
+
+The stream scale reported in telemetry is the scale of the picture being sent, so it reads lower while the picture moves.
 
 ## Viewer focus
 
@@ -202,7 +221,7 @@ A stage with no samples yet is absent, never a fabricated zero. `framesPerSecond
 
 | Field | Meaning |
 |---|---|
-| `appliedStreamScale` | What the surface is actually encoded at |
+| `appliedStreamScale` | What the surface is actually encoded at. Lower while the picture moves (see Streamed resolution) |
 | `sustainableScaleCeiling` | The highest scale this session has found it can sustain |
 | `clampedFromUserChoice` | The scale a person explicitly chose (`streamScalePreference`), when the learned ceiling held `appliedStreamScale` below it |
 | `hostRequestedStreamScale` | The scale the host itself derived from the client's last reported drawable size, before any measured ceiling |

@@ -23,14 +23,32 @@ func testYourMachinesWindowModelTests() {
     let studio = savedMachineRow("Studio", key: 2, host: "100.64.1.7", lastConnectedAt: Date(timeIntervalSince1970: 1_000))
 
     do {
-        // With nothing paired the list is one sentence, and adding a
-        // machine is the only thing to do -- so it is the accent. With
-        // machines saved it steps back to a secondary action.
+        // With nothing paired the list is a heading saying what is empty,
+        // then what to do, and adding a machine is the only thing to do --
+        // so it is the accent. With machines saved it steps back to a
+        // secondary action.
         let empty = YourMachinesWindowModel(hosts: [])
         expect(empty.isEmpty, "no saved machines means the empty state")
         expect(
-            YourMachinesWindowModel.emptySentence == "No machine is paired with this one yet.",
-            "the empty state says what is empty in one plain sentence, got \(YourMachinesWindowModel.emptySentence)"
+            YourMachinesWindowModel.emptyHeading == "Nothing paired yet.",
+            "the empty state's heading says what is empty, got \(YourMachinesWindowModel.emptyHeading)"
+        )
+        expect(
+            unbound(YourMachinesWindowModel.emptySentence) == "Choose Add a Machine to pair with one.",
+            "and the line under it says what to do about it, got \(YourMachinesWindowModel.emptySentence)"
+        )
+        expect(
+            YourMachinesWindowModel.emptySentence.contains("Add\u{00A0}a\u{00A0}Machine")
+                && YourMachinesWindowModel.emptySentence.hasSuffix("pair\u{00A0}with\u{00A0}one."),
+            "the button's name stays whole and the sentence does not strand its last word"
+        )
+        expect(
+            YourMachinesWindowModel.renameHint.hasSuffix("when\u{00A0}it\u{00A0}was\u{00A0}paired."),
+            "the rename hint does not strand \"paired.\" on a line of its own, got \(YourMachinesWindowModel.renameHint)"
+        )
+        expect(
+            unbound(YourMachinesWindowModel.renameHint).hasPrefix("Only this machine sees this name. "),
+            "the rename hint says who sees the name, not that no other machine has it, got \(YourMachinesWindowModel.renameHint)"
         )
         expect(empty.addIsPrimary, "with nothing paired, adding a machine is the accent")
 
@@ -42,8 +60,17 @@ func testYourMachinesWindowModelTests() {
             "the rows are drawn in the order the store handed them over, got \(listed.rows.map(\.name))"
         )
         expect(
-            YourMachinesWindowModel.heading == "Your Machines",
-            "the heading is the window's own title, got \(YourMachinesWindowModel.heading)"
+            YourMachinesWindowModel.heading == "Your machines",
+            "the heading is the window's own title, in sentence case, got \(YourMachinesWindowModel.heading)"
+        )
+        expect(
+            YourMachinesWindowModel.renameHeading(for: "Loft") == "Rename Loft",
+            "the rename step's heading names the machine being renamed, got \(YourMachinesWindowModel.renameHeading(for: "Loft"))"
+        )
+        expect(
+            YourMachinesWindowModel.renameHeading(for: "Kestrel Laptop-2")
+                == "Rename Kestrel\u{00A0}Laptop\u{2011}2",
+            "and holds the name whole, got \(YourMachinesWindowModel.renameHeading(for: "Kestrel Laptop-2"))"
         )
 
         expect(
@@ -65,8 +92,8 @@ func testYourMachinesWindowModelTests() {
         // it follows the same restraint: none where nothing is known.
         let unknown = YourMachinesWindowModel(hosts: [mini])
         expect(
-            unknown.rows[0].detail == "mini.tail1234.ts.net",
-            "with nothing known, the line under the name is the address alone, got \(unknown.rows[0].detail)"
+            unknown.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}status unknown",
+            "with nothing known, the line under the name says so after the address, got \(unknown.rows[0].detail)"
         )
         expect(unknown.rows[0].dot == nil, "and there is nothing to draw a dot for, got \(String(describing: unknown.rows[0].dot))")
 
@@ -85,12 +112,12 @@ func testYourMachinesWindowModelTests() {
             reachability: SavedMachineReachability.byHostKey(hosts: [mini, studio], peers: peers)
         )
         expect(
-            known.rows[0].detail == "mini.tail1234.ts.net \u{2014} online",
+            known.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}online",
             "a machine matched by its MagicDNS name says online, got \(known.rows[0].detail)"
         )
         expect(known.rows[0].dot == .online, "and draws the online dot, got \(String(describing: known.rows[0].dot))")
         expect(
-            known.rows[1].detail == "100.64.1.7 \u{2014} offline",
+            known.rows[1].detail == "100.64.1.7 \u{2014}\u{00A0}offline",
             "a machine matched by its tailnet address says offline, got \(known.rows[1].detail)"
         )
         expect(known.rows[1].dot == .offline, "and draws the offline dot, got \(String(describing: known.rows[1].dot))")
@@ -106,11 +133,15 @@ func testYourMachinesWindowModelTests() {
 
     do {
         // A machine paired without a name is titled by its address, so the
-        // line under it does not say the address a second time.
+        // line under it does not say the address a second time. It still has
+        // that line, so its row is as tall as its siblings'.
         let unnamed = savedMachineRow("100.64.1.9", key: 4, host: "100.64.1.9")
         let unknown = YourMachinesWindowModel(hosts: [unnamed])
         expect(unknown.rows[0].name == "100.64.1.9", "an unnamed machine is titled by its address, got \(unknown.rows[0].name)")
-        expect(unknown.rows[0].detail.isEmpty, "with nothing known, it has no line under the title, got \(unknown.rows[0].detail)")
+        expect(
+            unknown.rows[0].detail == "status unknown",
+            "with nothing known, the line under the title says so, got \(unknown.rows[0].detail)"
+        )
 
         let online = YourMachinesWindowModel(hosts: [unnamed], reachability: [unnamed.hostPublicKey: true])
         expect(online.rows[0].detail == "online", "its line is the status alone, got \(online.rows[0].detail)")
@@ -145,29 +176,33 @@ func testYourMachinesWindowModelTests() {
         model.connectStarted(hostPublicKey: mini.hostPublicKey)
         expect(model.connectingHostPublicKey == mini.hostPublicKey, "the clicked row is the connecting one")
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net \u{2014} connecting\u{2026}",
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}connecting\u{2026}",
             "the row keeps its address and says so, got \(model.rows[0].detail)"
         )
         expect(model.rows[0].dot == .activity, "a connecting row shows the pulsing dot")
         expect(model.rows[0].offersCancel, "a connecting row offers Cancel")
-        expect(model.rows[1].detail == "100.64.1.7", "every other row is unchanged, got \(model.rows[1].detail)")
+        expect(
+            model.rows[1].detail == "100.64.1.7 \u{2014}\u{00A0}status unknown",
+            "every other row is unchanged, got \(model.rows[1].detail)"
+        )
         expect(model.rows[1].dot != .activity, "an idle row shows no pulsing dot")
 
         model.attemptFailed(reason: "no answer")
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net \u{2014} no answer",
-            "a failed attempt keeps the address and appends the reason, got \(model.rows[0].detail)"
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}no answer, trying\u{00A0}again\u{2026}",
+            "a failed attempt keeps the address, appends the reason and says another attempt is coming, "
+                + "got \(model.rows[0].detail)"
         )
         expect(
             model.rows[0].activity == .failed(attempt: 1, reason: "no answer"),
             "the attempt number is still tracked, even though the row no longer prints it, got \(model.rows[0].activity)"
         )
-        expect(model.rows[0].dot == nil, "a failed attempt's own line already says everything, so it draws no dot")
+        expect(model.rows[0].dot == .activity, "a failed attempt that will be retried keeps the pulsing dot")
         expect(model.rows[0].offersCancel, "a failed attempt is still being retried, so Cancel stays")
 
         model.connectStarted(hostPublicKey: mini.hostPublicKey)
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net \u{2014} connecting\u{2026}",
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}connecting\u{2026}",
             "the next attempt says it is connecting again, got \(model.rows[0].detail)"
         )
         model.attemptFailed(reason: "no answer")
@@ -179,8 +214,8 @@ func testYourMachinesWindowModelTests() {
         model.stoppedConnecting()
         expect(model.connectingHostPublicKey == nil, "cancelling leaves nothing dialling")
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net",
-            "a cancelled row goes back to its address, got \(model.rows[0].detail)"
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}status unknown",
+            "a cancelled row goes back to its address and an unknown status, got \(model.rows[0].detail)"
         )
 
         print("PASS: a connecting row reports each attempt in place of its address, and cancels back to it")
@@ -218,7 +253,7 @@ func testYourMachinesWindowModelTests() {
         model.replaceHosts([mini, studio], reachability: [mini.hostPublicKey: true])
         expect(model.connectingHostPublicKey == mini.hostPublicKey, "the machine being dialled is still the one dialling")
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net \u{2014} no answer",
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}no answer, trying\u{00A0}again\u{2026}",
             "the attempt already out survives a re-read, got \(model.rows[0].detail)"
         )
         expect(
@@ -251,9 +286,10 @@ func testYourMachinesWindowModelTests() {
         model.attemptFailed(reason: "no answer")
         model.stoppedTrying()
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net \u{2014} no answer",
-            "giving up keeps the reason on the row, got \(model.rows[0].detail)"
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}no answer",
+            "giving up keeps the reason on the row, and stops saying it is trying again, got \(model.rows[0].detail)"
         )
+        expect(model.rows[0].dot == .offline, "and the row is marked like a machine that cannot be reached")
         expect(!model.rows[0].offersCancel, "there is nothing left to cancel once the retries have stopped")
         expect(model.connectingHostPublicKey == nil, "and nothing is dialling")
         expect(
@@ -263,7 +299,7 @@ func testYourMachinesWindowModelTests() {
 
         model.connectStarted(hostPublicKey: mini.hostPublicKey)
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net \u{2014} connecting\u{2026}",
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}connecting\u{2026}",
             "and that attempt starts counting again, got \(model.rows[0].detail)"
         )
 
@@ -271,7 +307,7 @@ func testYourMachinesWindowModelTests() {
         // keep, so the row goes back to saying where that machine is.
         model.stoppedTrying()
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net",
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}status unknown",
             "a run that stopped with nothing to report leaves the address, got \(model.rows[0].detail)"
         )
 
@@ -287,7 +323,7 @@ func testYourMachinesWindowModelTests() {
         model.connectRequested(hostPublicKey: mini.hostPublicKey)
         expect(model.connectingHostPublicKey == mini.hostPublicKey, "the clicked row is the connecting one at once")
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net \u{2014} connecting\u{2026}",
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}connecting\u{2026}",
             "and says so before the first attempt has begun, got \(model.rows[0].detail)"
         )
         expect(model.rows[0].offersCancel, "a row with a click behind it can be cancelled")
@@ -320,7 +356,7 @@ func testYourMachinesWindowModelTests() {
         model.connectStarted(hostPublicKey: mini.hostPublicKey)
         model.stopping()
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net \u{2014} stopping\u{2026}",
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}stopping\u{2026}",
             "a row being stopped keeps its address and says so, got \(model.rows[0].detail)"
         )
         expect(model.rows[0].dot == .activity, "a stopping row shows the pulsing dot")
@@ -332,7 +368,7 @@ func testYourMachinesWindowModelTests() {
 
         model.stoppedConnecting()
         expect(
-            model.rows[0].detail == "mini.tail1234.ts.net",
+            model.rows[0].detail == "mini.tail1234.ts.net \u{2014}\u{00A0}status unknown",
             "when it ends the row goes back to where that machine is, got \(model.rows[0].detail)"
         )
         expect(model.connectingHostPublicKey == nil, "and nothing is dialling")

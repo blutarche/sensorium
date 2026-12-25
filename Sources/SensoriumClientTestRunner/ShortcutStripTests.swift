@@ -11,6 +11,20 @@ private let permittedKeyCodes: Set<UInt16> = [126, 125, 124, 123, 103, 49, 131, 
 
 private let modifierKeyCodes: Set<UInt16> = [55, 59, 56, 58]
 
+func testShortcutStripHostAvailability() {
+    var strip = ShortcutStripModel(phase: .live, isPinned: true)
+    expect(strip.press(.lockScreen) == .askToConfirm, "a live pinned strip can ask for confirmation")
+    strip.setAvailable(false)
+    strip.pointerOverHandle(true, now: 0)
+    strip.toggleRequested()
+    expect(!strip.isVisible && !strip.isHandleVisible, "the host can suppress the shortcut strip and its handle")
+    expect(strip.press(.missionControl) == nil, "a hidden host shortcut cannot send input")
+    expect(strip.confirmPending() == nil, "an old shortcut confirmation cannot send to a new host")
+    strip.setAvailable(true)
+    expect(strip.isPinned && strip.visibility == .shown, "a compatible host sees the saved pin again")
+    print("PASS: host shortcut availability clears stale controls and preserves the pin")
+}
+
 func testShortcutStripTests() {
     // A chord sent to the far machine must leave nothing held there. Every action
     // is checked as a whole sequence: each key goes down exactly once and comes
@@ -122,8 +136,8 @@ func testShortcutStripTests() {
         )
     }
     expect(
-        ShortcutStripAction.missionControl.tooltip(hostName: "Studio") == "Sends Control-Up to Studio",
-        "the tooltip says what is sent and where it goes"
+        ShortcutStripAction.missionControl.tooltip(hostName: "Studio") == "Mission Control on Studio (Control-Up)",
+        "the tooltip says what the button does, where, and the chord it sends"
     )
 
     // A four-finger swipe moves between the host's desktops, and that gesture
@@ -138,11 +152,11 @@ func testShortcutStripTests() {
         "Desktop Left and Desktop Right sit right after App Windows"
     )
     expect(
-        ShortcutStripAction.desktopLeft.tooltip(hostName: "Studio") == "Sends Control-Left to Studio",
+        ShortcutStripAction.desktopLeft.tooltip(hostName: "Studio") == "Desktop Left on Studio (Control-Left)",
         "Desktop Left sends Control-Left"
     )
     expect(
-        ShortcutStripAction.desktopRight.tooltip(hostName: "Studio") == "Sends Control-Right to Studio",
+        ShortcutStripAction.desktopRight.tooltip(hostName: "Studio") == "Desktop Right on Studio (Control-Right)",
         "Desktop Right sends Control-Right"
     )
     expect(
@@ -193,6 +207,7 @@ func testShortcutStripVisibilityTests() {
     // already the deliberate approach a delay would have been proving.
     model.pointerOverHandle(true, now: 0)
     expect(model.visibility == .shown, "hovering the handle opens the strip with no delay")
+    expect(!model.showsHandle, "the handle steps aside once the strip it opens is on screen")
 
     // Leaving hides it, but not instantly: a pointer that slips off the strip
     // on the way to a button must not have it vanish underneath.
@@ -201,10 +216,28 @@ func testShortcutStripVisibilityTests() {
     expect(model.visibility == .shown, "moving from the handle onto the strip keeps it open")
     model.pointerOverStrip(false, now: 2)
     expect(model.visibility == .hiding, "leaving the strip starts the hide")
+    expect(!model.showsHandle, "a strip still on screen while it hides has no handle over it")
     model.tick(now: 2 + hide - 0.01)
     expect(model.visibility == .hiding, "the strip stays up until the hide delay is up")
     model.tick(now: 2 + hide)
     expect(model.visibility == .hidden, "the strip closes a second after the pointer leaves")
+    expect(model.showsHandle, "and the handle is back the moment the strip is gone")
+
+    // A pointer resting on the spot the handle sat on has the strip under it
+    // now, and that is not a reason to close it.
+    var resting = ShortcutStripModel()
+    resting.phaseChanged(.live, now: 0)
+    resting.pointerOverHandle(true, now: 0)
+    resting.tick(now: hide + 0.1)
+    expect(
+        resting.visibility == .shown && !resting.showsHandle,
+        "a pointer that rests where the handle was keeps the strip open without it"
+    )
+    _ = resting.press(.lockScreen)
+    expect(
+        resting.visibility == .confirming(.lockScreen) && !resting.showsHandle,
+        "a question on the strip has no handle over it either"
+    )
 
     var returning = ShortcutStripModel()
     returning.phaseChanged(.live, now: 0)
@@ -384,9 +417,10 @@ func testShortcutStripPinTests() {
     pinned.togglePinRequested(now: 2)
     expect(!pinned.isPinned, "the same button unpins it")
     expect(pinned.visibility == .hiding, "unpin restores hover closing, and the pointer is already away")
-    expect(pinned.showsHandle, "and the handle pill is back now that the strip is no longer pinned")
+    expect(!pinned.showsHandle, "and the handle waits until the strip it sits over has gone")
     pinned.tick(now: 2 + hide)
     expect(pinned.visibility == .hidden, "and the ordinary hide delay runs its course from there")
+    expect(pinned.showsHandle, "the handle pill is back once the unpinned strip has closed")
 
     // The chord and Escape still reach a pinned strip -- only the pointer
     // leaving is ignored.
@@ -653,9 +687,23 @@ func testShortcutStripHandleTests() {
             "and takes none of the pointer's motion there"
         )
     }
+    expect(handle.isHidden, "the handle steps aside once the strip is open")
     expect(
-        strip.hitTest(point(centre, fromTop: 10)) === handle,
-        "the handle stays where it was, so the click that opened the strip closes it"
+        strip.hitTest(point(centre, fromTop: 10)) !== handle,
+        "so a click where it sat lands on the strip, not on a tab drawn over it"
+    )
+
+    // The pointer rests where the handle sat. The handle is gone, but the spot
+    // is still the one the pointer came in by: closing the strip with the chord
+    // must not have it reopen under a pointer that has not moved off the spot.
+    strip.pointerMoved(to: point(centre, fromTop: 10))
+    strip.toggleRequested()
+    container.layoutSubtreeIfNeeded()
+    strip.pointerMoved(to: point(centre, fromTop: 10))
+    container.layoutSubtreeIfNeeded()
+    expect(
+        strip.hitTest(point(centre, fromTop: 24)) == nil,
+        "a strip closed by the chord stays closed under a pointer still on the handle's spot"
     )
 
     // Nothing at all over a picture there is no session behind.
@@ -727,7 +775,7 @@ func testShortcutStripButtonAppearanceTests() {
 
     var buttons: [NSButton] = []
     func collect(_ view: NSView) {
-        if let button = view as? NSButton, button.toolTip?.hasPrefix("Sends") == true {
+        if let button = view as? NSButton, button.toolTip.map(isActionToolTip) == true {
             buttons.append(button)
         }
         for subview in view.subviews {
@@ -812,7 +860,7 @@ func testShortcutStripPinButtonAppearanceTests() {
         "the pin button shows an icon like every other button on the strip"
     )
 
-    let actionButtons = collectButtonsWithToolTipPrefix("Sends")(strip)
+    let actionButtons = collectButtons(whereToolTip: isActionToolTip)(strip)
     let actionFrames = actionButtons.map { strip.convert($0.bounds, from: $0) }
     let actionMaxX = actionFrames.map(\.maxX).max() ?? 0
     let pinFrame = strip.convert(pinButton.bounds, from: pinButton)
@@ -832,11 +880,240 @@ func testShortcutStripPinButtonAppearanceTests() {
     print("PASS: the pin button sits in its own cluster right of the action buttons, and its tooltip tracks its state")
 }
 
+/// The question the strip asks before it locks the far machine: the way out
+/// comes first, and the one action that goes ahead is the filled, default one.
 @MainActor
-private func collectButtonsWithToolTipPrefix(_ prefix: String) -> (NSView) -> [NSButton] {
+func testShortcutStripConfirmationOrderAndDefaultTests() {
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 700))
+    let strip = ShortcutStripView(hostName: "Studio", pinMemoryStore: InMemoryShortcutStripPinMemoryStore(isPinned: false))
+    container.addSubview(strip)
+    NSLayoutConstraint.activate([
+        strip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        strip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        strip.topAnchor.constraint(equalTo: container.topAnchor)
+    ])
+    strip.phaseChanged(.live)
+    strip.toggleRequested()
+    container.layoutSubtreeIfNeeded()
+
+    guard let lockShortcut = collectButtons(whereToolTip: { $0 == ShortcutStripAction.lockScreen.tooltip(hostName: "Studio") })(strip).first else {
+        expect(false, "the strip has a Lock Screen button")
+        return
+    }
+    lockShortcut.performClick(nil)
+    container.layoutSubtreeIfNeeded()
+
+    func titled(_ title: String) -> NSButton? {
+        func find(_ view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.attributedTitle.string == title {
+                return button
+            }
+            for subview in view.subviews {
+                if let found = find(subview) { return found }
+            }
+            return nil
+        }
+        return find(strip)
+    }
+    guard let cancel = titled("Cancel"), let lock = titled("Lock") else {
+        expect(false, "the question offers Cancel and Lock")
+        return
+    }
+    expect(
+        strip.convert(cancel.bounds, from: cancel).maxX <= strip.convert(lock.bounds, from: lock).minX,
+        "Cancel sits left of the action that goes ahead"
+    )
+    expect(
+        lock.layer?.backgroundColor == ViewerDesign.accent.cgColor,
+        "the action that goes ahead is filled with the accent, as the default button on every other step is"
+    )
+    expect(
+        lock.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            == ViewerDesign.chromeBg.nsColor,
+        "its label is the dark ink every accent-filled button uses"
+    )
+    expect(
+        cancel.layer?.backgroundColor == ViewerDesign.bg4.cgColor,
+        "Cancel keeps the quiet, unfilled look"
+    )
+    expect(!lock.acceptsFirstResponder, "the default styling does not take Return away from the far machine")
+
+    print("PASS: the strip's question puts Cancel first and styles the action that goes ahead as the default")
+}
+
+/// Each icon's ink sits on its button's centre. The symbols are laid out in
+/// their own frames, which leave some of them visibly off the row's line: the
+/// circled cross used to ride two device pixels high.
+@MainActor
+func testShortcutStripIconsSitOnTheirButtonCentreTests() {
+    // The bound is in device pixels at 2x, and a view with no window lays out
+    // on the main screen's grid. On a 1x screen every symbol snaps to a whole
+    // point, which is two of these pixels.
+    guard NSScreen.main?.backingScaleFactor == 2 else {
+        print("SKIP: strip icon centring is measured on a 2x screen")
+        return
+    }
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 700))
+    let strip = ShortcutStripView(hostName: "Studio", pinMemoryStore: InMemoryShortcutStripPinMemoryStore(isPinned: false))
+    container.addSubview(strip)
+    NSLayoutConstraint.activate([
+        strip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        strip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        strip.topAnchor.constraint(equalTo: container.topAnchor)
+    ])
+    strip.phaseChanged(.live)
+    strip.toggleRequested()
+    container.layoutSubtreeIfNeeded()
+
+    let buttons = collectButtons(whereToolTip: { _ in true })(strip).filter { $0.subviews.contains { $0 is NSImageView } }
+    expect(buttons.count == ShortcutStripAction.allCases.count + 1, "every action and the pin were found")
+    // Device pixels at 2x. Three quarters of a point is the most any symbol's
+    // own optical balance is allowed to move it from the middle of its button.
+    let bound = 1.5
+    for button in buttons {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(button.bounds.width * 2), pixelsHigh: Int(button.bounds.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        )!
+        rep.size = button.bounds.size
+        button.cacheDisplay(in: button.bounds, to: rep)
+        var minX = Int.max, maxX = -1, minY = Int.max, maxY = -1
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.4 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        expect(maxX >= 0, "\(button.toolTip ?? "a strip icon") draws something")
+        let offsetX = Double(minX + maxX + 1) / 2 - Double(rep.pixelsWide) / 2
+        let offsetY = Double(minY + maxY + 1) / 2 - Double(rep.pixelsHigh) / 2
+        expect(
+            abs(offsetX) <= bound && abs(offsetY) <= bound,
+            "\(button.toolTip ?? "a strip icon")'s ink is within \(bound) px of its button's centre, got (\(offsetX), \(offsetY))"
+        )
+    }
+    print("PASS: every strip icon sits within three quarters of a point of the middle of its button")
+}
+
+/// The strip's icons read as one set: no symbol's ink is visibly smaller than
+/// the rest. A symbol drawn wide and short, like the three-window Mission
+/// Control glyph, takes its frame's width and leaves most of its height empty,
+/// so it is judged by the side of the square with the same ink area.
+@MainActor
+func testShortcutStripIconsShareOneOpticalSizeTests() {
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 700))
+    let strip = ShortcutStripView(hostName: "Studio", pinMemoryStore: InMemoryShortcutStripPinMemoryStore(isPinned: false))
+    container.addSubview(strip)
+    NSLayoutConstraint.activate([
+        strip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        strip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        strip.topAnchor.constraint(equalTo: container.topAnchor)
+    ])
+    strip.phaseChanged(.live)
+    strip.toggleRequested()
+    container.layoutSubtreeIfNeeded()
+
+    let buttons = collectButtons(whereToolTip: { _ in true })(strip).filter { $0.subviews.contains { $0 is NSImageView } }
+    expect(buttons.count == ShortcutStripAction.allCases.count + 1, "every action and the pin were found")
+    var sizes: [(name: String, side: Double)] = []
+    for button in buttons {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(button.bounds.width * 2), pixelsHigh: Int(button.bounds.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        )!
+        rep.size = button.bounds.size
+        button.cacheDisplay(in: button.bounds, to: rep)
+        var minX = Int.max, maxX = -1, minY = Int.max, maxY = -1
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.4 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        expect(maxX >= 0, "\(button.toolTip ?? "a strip icon") draws something")
+        let width = Double(maxX - minX + 1) / 2
+        let height = Double(maxY - minY + 1) / 2
+        sizes.append((button.toolTip ?? "a strip icon", (width * height).squareRoot()))
+    }
+    let ordered = sizes.map(\.side).sorted()
+    let median = ordered[ordered.count / 2]
+    for entry in sizes {
+        expect(
+            (median * 0.9)...(median * 1.1) ~= entry.side,
+            "\(entry.name) is within 10% of the median icon's optical size, got \(entry.side) pt against \(median) pt"
+        )
+    }
+    print("PASS: no strip icon's ink is visibly smaller or larger than the rest")
+}
+
+/// The pill behind each group of buttons has to show against the bar it sits
+/// on: a group that cannot be seen is a row of unrelated icons.
+@MainActor
+func testShortcutStripClusterPillsContrastWithTheBarTests() {
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 700))
+    let strip = ShortcutStripView(hostName: "Studio", pinMemoryStore: InMemoryShortcutStripPinMemoryStore(isPinned: false))
+    container.addSubview(strip)
+    NSLayoutConstraint.activate([
+        strip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        strip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        strip.topAnchor.constraint(equalTo: container.topAnchor)
+    ])
+    strip.phaseChanged(.live)
+    strip.toggleRequested()
+    container.layoutSubtreeIfNeeded()
+
+    func pills(in view: NSView) -> [NSView] {
+        var found = view.subviews.filter { !($0 is NSControl) && $0.layer?.cornerRadius == 14 }
+        for subview in view.subviews { found += pills(in: subview) }
+        return found
+    }
+    func luminance(_ color: NSColor) -> Double {
+        func linear(_ value: CGFloat) -> Double {
+            let v = Double(value)
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        guard let rgb = color.usingColorSpace(.sRGB) else { return 0 }
+        return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+    }
+    // A colour as it lands on `base`, which for the bar is the black of a
+    // dark picture: the least the bar can show through.
+    func opaque(_ cgColor: CGColor?, over base: NSColor = .black) -> NSColor {
+        guard let cgColor, let color = NSColor(cgColor: cgColor)?.usingColorSpace(.sRGB),
+              let under = base.usingColorSpace(.sRGB) else { return base }
+        let alpha = color.alphaComponent
+        return NSColor(
+            srgbRed: color.redComponent * alpha + under.redComponent * (1 - alpha),
+            green: color.greenComponent * alpha + under.greenComponent * (1 - alpha),
+            blue: color.blueComponent * alpha + under.blueComponent * (1 - alpha),
+            alpha: 1
+        )
+    }
+
+    let found = pills(in: strip)
+    expect(found.count == 5, "four action groups and the pin each sit in a pill, got \(found.count)")
+    for pill in found {
+        var bar = pill.superview
+        while let candidate = bar, candidate.layer?.backgroundColor == nil { bar = candidate.superview }
+        let barColour = opaque(bar?.layer?.backgroundColor)
+        let pillColour = opaque(pill.layer?.backgroundColor, over: barColour)
+        let ratio = (max(luminance(pillColour), luminance(barColour)) + 0.05)
+            / (min(luminance(pillColour), luminance(barColour)) + 0.05)
+        expect(ratio >= 1.2, "a group's pill is told apart from the bar it sits on (contrast \(ratio))")
+    }
+    print("PASS: each group's pill shows against the bar")
+}
+
+/// An action button's tooltip, as opposed to the pin's or the handle's: every
+/// action names the machine it acts on, then its chord.
+private func isActionToolTip(_ toolTip: String) -> Bool {
+    toolTip.contains(" on Studio (")
+}
+
+@MainActor
+private func collectButtons(whereToolTip matches: @escaping (String) -> Bool) -> (NSView) -> [NSButton] {
     func collect(_ view: NSView) -> [NSButton] {
         var found: [NSButton] = []
-        if let button = view as? NSButton, button.toolTip?.hasPrefix(prefix) == true {
+        if let button = view as? NSButton, button.toolTip.map(matches) == true {
             found.append(button)
         }
         for subview in view.subviews {
@@ -876,7 +1153,7 @@ func testShortcutStripAccessibilityLabelsTests() {
         return found
     }
 
-    let actionButtons = collectButtonsWithToolTipPrefix("Sends")(strip)
+    let actionButtons = collectButtons(whereToolTip: isActionToolTip)(strip)
     expect(actionButtons.count == ShortcutStripAction.allCases.count, "every action button was found")
     for button in actionButtons {
         expect(
@@ -892,6 +1169,13 @@ func testShortcutStripAccessibilityLabelsTests() {
     expect(
         pinButton.accessibilityLabel() == pinButton.toolTip,
         "the pin button's accessibility label matches its tooltip"
+    )
+
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    let handleToolTip = ShortcutStripTooltipTarget.handle.text(hostName: "Studio", isPinned: false)
+    expect(
+        views(strip).contains { $0.toolTip == handleToolTip },
+        "the handle's tooltip is the shared one, naming the machine and the chord that opens the strip"
     )
 
     print("PASS: every icon-only button on the strip carries an accessibility label matching its tooltip")

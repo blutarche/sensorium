@@ -17,6 +17,11 @@ jobs:
       - name: Public-repository audit
         run: python3 Scripts/audit-public-repo.py
 
+      - name: Design tokens are written once
+        run: python3 Scripts/check-design-tokens.py
+      - name: Host control labels are written once
+        run: python3 Scripts/check-host-control-labels.py
+
       - name: Python unit tests
         run: |
           python3 Scripts/test-audit-public-repo.py
@@ -25,6 +30,9 @@ jobs:
           python3 Scripts/test-compare-display-inventory.py
           python3 Scripts/test-check-display-active.py
           python3 Scripts/test-documentation-status.py
+          python3 Scripts/test-clean-build-output.py
+          python3 Scripts/test-check-design-tokens.py
+          python3 Scripts/test-check-host-control-labels.py
 
       # The Linux icons are committed, because the renderer is CoreGraphics
       # and only this job's machine can run it. This proves the committed
@@ -55,18 +63,19 @@ jobs:
       - name: Release script
         run: sh Scripts/test-release-macos.sh
 
-  # Only SensoriumCoreTestRunner and SensoriumClientTestRunner are
-  # portable to Linux; SensoriumHostTestRunner and
-  # SensoriumIntegrationTestRunner depend on macOS-only capture and
-  # display APIs. The container image is the same Fedora release as the
-  # reference viewer machine.
+  # Only SensoriumCoreTestRunner, SensoriumClientTestRunner,
+  # SensoriumLinuxUpdateTestRunner and SensoriumLinuxHostTestRunner are
+  # portable to Linux;
+  # SensoriumHostTestRunner and SensoriumIntegrationTestRunner depend on
+  # macOS-only capture and display APIs. The container image is the same
+  # Fedora release as the reference viewer machine.
   linux-build-and-test:
     runs-on: ubuntu-latest
     container: fedora:44
     steps:
       - name: Install dependencies
         # System libraries the viewer's Linux targets link against
-        run: dnf install -y swift-lang cairo-devel ffmpeg-free-devel git glib2-devel gtk4-devel libglvnd-devel libva-devel libxkbcommon-devel mesa-libgbm-devel openssl-devel pango-devel pkgconf-pkg-config python3 wayland-devel
+        run: dnf install -y swift-lang cairo-devel ffmpeg-free-devel git glib2-devel gtk4-devel libglvnd-devel libva-devel libxkbcommon-devel mesa-libgbm-devel openssl-devel pango-devel pipewire-devel pkgconf-pkg-config python3 wayland-devel
 
       - uses: actions/checkout@v4
 
@@ -77,6 +86,9 @@ jobs:
         run: |
           swift build -c release --product SensoriumCoreTestRunner
           swift build -c release --product SensoriumClientTestRunner
+          swift build -c release --product SensoriumLinuxUpdateTestRunner
+          swift build -c release --product SensoriumLinuxHostTestRunner
+          swift build -c release --product SensoriumIndicatorProbe
           swift build -c release --product SensoriumViewerProbe
           swift build -c release --product Sensorium
 
@@ -87,11 +99,20 @@ jobs:
       - name: Linux GUI reachability
         run: sh Scripts/test-linux-gui-reachable.sh --allow-missing Scripts/linux-gui-pending.txt
 
+      - name: Isolate nested Wayland settings
+        run: bash Scripts/test-linux-headless-session.sh
+
       - name: SensoriumCoreTestRunner (release)
         run: swift run -c release SensoriumCoreTestRunner
 
       - name: SensoriumClientTestRunner (release)
         run: swift run -c release SensoriumClientTestRunner
+
+      - name: SensoriumLinuxUpdateTestRunner (release)
+        run: swift run -c release SensoriumLinuxUpdateTestRunner
+
+      - name: SensoriumLinuxHostTestRunner (release)
+        run: swift run -c release SensoriumLinuxHostTestRunner
 
   # The package is built and installed in a container, never on a machine
   # anybody uses: installing and removing an RPM is the only honest check
@@ -103,21 +124,27 @@ jobs:
       - name: Install dependencies
         # The same libraries the build job installs, plus what builds and
         # validates a package.
-        run: dnf install -y swift-lang cairo-devel ffmpeg-free-devel git glib2-devel gtk4-devel libglvnd-devel libva-devel libxkbcommon-devel mesa-libgbm-devel openssl-devel pango-devel pkgconf-pkg-config python3 wayland-devel rpm-build desktop-file-utils appstream
+        run: dnf install -y swift-lang cairo-devel ffmpeg-free-devel git glib2-devel gtk4-devel libglvnd-devel libva-devel libxkbcommon-devel mesa-libgbm-devel openssl-devel pango-devel pipewire-devel pkgconf-pkg-config python3 wayland-devel rpm-build cpio desktop-file-utils appstream
 
       - uses: actions/checkout@v4
 
       - name: Build the package
         run: sh Scripts/package-linux.sh
 
+      - name: Build the host package
+        run: sh Scripts/package-linux.sh --host
+
       - name: Install, check and remove the package
         run: sh Scripts/test-package-linux.sh
+
+      - name: Install, check and remove the host package
+        run: sh Scripts/test-package-linux-host.sh
 
       - name: Save release package
         uses: actions/upload-artifact@v4
         with:
           name: sensorium-fedora44-x86_64
           path: |
-            Artifacts/*.rpm
-            Artifacts/*.rpm.sha256
+            Artifacts/sensorium-[0-9]*.rpm
+            Artifacts/sensorium-[0-9]*.rpm.sha256
           if-no-files-found: error

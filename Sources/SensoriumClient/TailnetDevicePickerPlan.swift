@@ -15,11 +15,15 @@ public struct TailnetDevicePickerRow: Equatable, Sendable {
         self.title = peer.displayName
         // The address a person would otherwise have had to type by hand --
         // named here so a device they do not recognise by name is still
-        // identifiable, and reachable devices tell offline ones apart at a
-        // glance without a second line of copy.
+        // identifiable, and the state beside it tells reachable devices from
+        // offline ones at a glance without a second line of copy.
         let address = peer.magicDNSName ?? peer.tailnetIPv4 ?? peer.tailnetIPv6 ?? ""
-        self.subtitle = peer.isOnline ? address : "\(address) \u{2014} offline"
+        self.subtitle = "\(address) \u{2014} \(peer.isOnline ? "online" : "offline")"
     }
+
+    /// The dot Your Machines draws beside the same device's address, so a
+    /// device reads alike in the picker and in the list.
+    public var dot: YourMachinesRow.RowDot { peer.isOnline ? .online : .offline }
 }
 
 /// Everything the device-picker window can be showing, decided from a single
@@ -50,13 +54,21 @@ public enum TailnetDevicePickerState: Equatable, Sendable {
     /// longer waiting on anything.
     public var showsActivityDot: Bool { self == .loading }
 
+    /// Whether the failure is that Tailscale is not on this machine at all,
+    /// the one answer that has a download to offer. Read from the words the
+    /// state already carries, so a platform that builds its own states keeps
+    /// compiling; `TailnetDevicePickerFetchError` writes every reason.
+    public var isTailscaleNotInstalled: Bool {
+        guard case let .unreachable(reason) = self else { return false }
+        return reason.hasPrefix(TailnetDevicePickerFetchError.notInstalledFact)
+    }
+
     public static func from(
-        _ result: Result<TailnetDirectorySnapshot, TailnetDevicePickerFetchError>,
-        installHint: String = TailnetDevicePickerFetchError.defaultInstallHint
+        _ result: Result<TailnetDirectorySnapshot, TailnetDevicePickerFetchError>
     ) -> TailnetDevicePickerState {
         switch result {
         case let .failure(error):
-            return .unreachable(reason: error.reason(installHint: installHint))
+            return .unreachable(reason: error.reason)
         case let .success(snapshot):
             let ordered = TailnetDirectory.presentationOrder(snapshot.peers)
             return ordered.isEmpty ? .noOtherDevices : .devices(ordered.map(TailnetDevicePickerRow.init))
@@ -80,27 +92,24 @@ public enum TailnetDevicePickerFetchError: Error, Equatable, Sendable {
     /// read at all (`TailnetDirectoryError`), or the read itself failed.
     case malformedStatus
 
-    /// How a machine with a Tailscale application of its own says to get it.
-    public static let defaultInstallHint = "Install Tailscale and sign in, then choose Look Again."
-    /// How a machine where Tailscale is a daemon and nothing else says it.
-    /// Which distribution, and how it installs things, is the person's own
-    /// business, so this names neither.
-    public static let linuxInstallHint =
-        "Install Tailscale for Linux from your distribution, sign in, then choose Look Again."
+    /// What is wrong, stated as a fact and leading its reason.
+    static let notRunningFact = "Tailscale is not running."
+    static let notInstalledFact = "Tailscale is not installed."
 
-    public var reason: String { reason(installHint: Self.defaultInstallHint) }
-
-    /// `installHint` is the second sentence of the not-installed reason, and
-    /// is the platform's to supply: only it knows whether there is an
-    /// application to install or a daemon to bring up. The other two reasons
-    /// are the same everywhere.
-    public func reason(installHint: String) -> String {
+    /// Each reason ends on the control to press, and holds the names of the
+    /// controls it quotes whole. The picker draws those controls in the order
+    /// the sentence reads: the way into Tailscale first, then Look Again.
+    public var reason: String {
+        let lookAgain = ViewerCopyWrapping.control("Look Again")
         switch self {
         case .tailscaledUnreachable:
-            return "Tailscale doesn\u{2019}t seem to be running on this machine. "
-                + "Make sure Tailscale says Connected, then choose Look Again."
+            return Self.notRunningFact + " Start Tailscale and sign in, then choose \(lookAgain)."
         case .tailscaleNotInstalled:
-            return "Tailscale doesn\u{2019}t seem to be installed on this machine. " + installHint
+            // Both viewers show a "Download Tailscale" link beside it, so the
+            // sentence names that link, neither an app to open nor a package
+            // manager to ask.
+            let download = ViewerCopyWrapping.control("Download Tailscale")
+            return Self.notInstalledFact + " \(download) and sign in, then choose \(lookAgain)."
         case .malformedStatus:
             return "Tailscale answered with something this app could not read. "
                 + "Try again, or enter the other machine\u{2019}s address by hand."

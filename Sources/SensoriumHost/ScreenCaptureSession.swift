@@ -1,23 +1,9 @@
+#if os(macOS)
 import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
 import ScreenCaptureKit
-
-/// What one delivery from a capture stream turned out to be.
-public enum ScreenCaptureDelivery: Equatable, Sendable {
-    /// Pixels changed since the last delivery. The only kind that reaches the
-    /// encoder, and the only kind counted as the screen changing.
-    case screenChange
-    /// A frame the stream attached an empty dirty-rect list to: the picture
-    /// already sent, delivered again.
-    case unchangedFrame
-    /// `.idle`: the stream reporting no change, with no picture attached.
-    case noChangeNotice
-    /// Any other status update. It carries no picture, and says nothing about
-    /// whether the screen changed.
-    case otherStatus
-}
 
 /// ScreenCaptureKit's output callback fires for every frame-status update on
 /// the stream, not only for a new frame with pixel content: `.idle` (no
@@ -241,9 +227,13 @@ public final class ScreenCaptureSession: NSObject, SCStreamOutput {
         super.init()
     }
 
+    /// The pixel format every captured frame arrives in. Anything else fed to
+    /// the encoder, such as the frame that primes it, uses it too.
+    nonisolated package static let capturePixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+
     /// The one place an `SCStreamConfiguration` is built, so every field this
     /// capture depends on is chosen in exactly one place.
-    private static func streamConfiguration(
+    nonisolated package static func streamConfiguration(
         configuration: VideoEncoderConfiguration,
         captureTarget: CaptureCursorPolicy.Target
     ) -> SCStreamConfiguration {
@@ -252,7 +242,17 @@ public final class ScreenCaptureSession: NSObject, SCStreamOutput {
         streamConfiguration.height = configuration.captureHeight
         streamConfiguration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(configuration.framesPerSecond))
         streamConfiguration.queueDepth = configuration.maxQueueDepth
-        streamConfiguration.pixelFormat = kCVPixelFormatType_32BGRA
+        // The encoder's native input is video-range 4:2:0, so ScreenCaptureKit
+        // does the colour conversion in its own hardware and the encoder skips
+        // converting a packed frame. The matrix is named rather than left to
+        // the default because the encoded stream carries no colour
+        // description for this input: both viewers read an untagged stream as
+        // video range with the high-definition matrix, and a capture that
+        // converted with another matrix would shift hues with nothing in the
+        // stream to say so. `colorSpaceName` stays unset, so the display's own
+        // colour space is kept, as it was for a packed capture.
+        streamConfiguration.pixelFormat = capturePixelFormat
+        streamConfiguration.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         streamConfiguration.showsCursor = CaptureCursorPolicy.showsCursor(for: captureTarget)
         streamConfiguration.capturesAudio = false
         if #available(macOS 14.0, *) {
@@ -313,3 +313,4 @@ public final class ScreenCaptureSession: NSObject, SCStreamOutput {
         frameHandler(sampleBuffer)
     }
 }
+#endif

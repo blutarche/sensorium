@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+import SensoriumCore
 import Foundation
 
 /// A prompt styled like a system alert, naming the device and display,
@@ -127,7 +129,7 @@ public final class HostScreenPresencePromptWindowController: NSObject {
     private func buildContent(content: HostScreenBadgeContent) {
         let contentView = NSView()
         contentView.wantsLayer = true
-        contentView.layer?.backgroundColor = CanvasDesign.chromeBg.cgColor
+        contentView.layer?.setAppearanceColor(CanvasDesign.chromeBg.nsColor, for: "backgroundColor")
 
         let inset = CanvasDesign.Space.lg
         let textWidth = Self.panelWidth - inset * 2
@@ -136,24 +138,34 @@ public final class HostScreenPresencePromptWindowController: NSObject {
         // person was doing. The window title (set above) avoids "Screen
         // Sharing Request": macOS has its own Screen Sharing feature, and
         // this prompt is not that.
-        eyebrow.attributedStringValue = CanvasDesign.eyebrow("Sensorium Host \u{00B7} Host Screen Request")
-        headline.stringValue = "\(content.deviceName) wants to see and control a display of this machine"
+        // Wider than the prompt at the eyebrow's tracking, so it wraps. Each
+        // name is held whole and the separator stays with the second, so the
+        // one place it breaks is before the separator.
+        eyebrow.attributedStringValue = CanvasDesign.eyebrow(
+            HostTextFlow.whole("Sensorium Host") + " " + HostTextFlow.whole("\u{00B7} Host Screen Request")
+        )
+        eyebrow.lineBreakMode = .byWordWrapping
+        eyebrow.maximumNumberOfLines = 0
+        eyebrow.preferredMaxLayoutWidth = textWidth
         headline.font = CanvasDesign.font(.primary, size: 15, weight: .semibold)
+        headline.stringValue = HostTextFlow.flow(
+            "\(content.deviceName) wants to see and control a display of this machine.",
+            names: [content.deviceName],
+            measure: HostTextFlow.Measure(attributes: [.font: headline.font as Any], width: textWidth)
+        )
         headline.textColor = CanvasDesign.ink.nsColor
         headline.lineBreakMode = .byWordWrapping
         // No cap, same reason as `subtitle` below.
         headline.maximumNumberOfLines = 0
         headline.preferredMaxLayoutWidth = textWidth
-        // In curly quotes: the display label can carry its own commas and
-        // parentheses (a Thunderbolt daisy chain's own position note), which
-        // would otherwise read as more clauses of this sentence rather than
-        // as one name. A word joiner (U+2060) glues the opening quote to the
-        // label's first character so word wrap never leaves the quote
-        // orphaned at the end of a line.
-        subtitle.stringValue = "If you allow, \(content.deviceName) sees and controls "
-            + "\u{201C}\u{2060}\(content.displayLabel)\u{201D} until you click Stop on the badge that stays on screen, "
-            + "or it disconnects. You\u{2019}re asked because this machine was used in the last few minutes."
         subtitle.font = CanvasDesign.font(.primary, size: 12)
+        subtitle.stringValue = HostTextFlow.flow(
+            "If you allow, \(content.deviceName) sees and controls "
+                + "\(content.displayLabel) until you click Stop on the badge that stays on screen, "
+                + "or it disconnects. You\u{2019}re asked because this machine was used in the last few minutes.",
+            names: [content.deviceName, content.displayLabel],
+            measure: HostTextFlow.Measure(attributes: [.font: subtitle.font as Any], width: textWidth)
+        )
         subtitle.textColor = CanvasDesign.muted.nsColor
         subtitle.lineBreakMode = .byWordWrapping
         // No cap: `maximumNumberOfLines` does not only clip the drawn text --
@@ -222,7 +234,7 @@ public final class HostScreenPresencePromptWindowController: NSObject {
         button.isBordered = false
         button.wantsLayer = true
         button.layer?.cornerRadius = CanvasDesign.Radius.tight
-        button.layer?.backgroundColor = CanvasDesign.accent.cgColor
+        button.layer?.setAppearanceColor(CanvasDesign.accent.nsColor, for: "backgroundColor")
         button.attributedTitle = NSAttributedString(
             string: title,
             attributes: [
@@ -248,7 +260,7 @@ public final class HostScreenPresencePromptWindowController: NSObject {
         button.wantsLayer = true
         button.layer?.cornerRadius = CanvasDesign.Radius.tight
         button.layer?.borderWidth = 1
-        button.layer?.borderColor = CanvasDesign.line2.cgColor
+        button.layer?.setAppearanceColor(CanvasDesign.line2.nsColor, for: "borderColor")
     }
 
     @objc private func allowTapped() {
@@ -344,3 +356,4 @@ public final class HostScreenPresencePanel: HostScreenPresencePrompting {
         return answer
     }
 }
+#endif

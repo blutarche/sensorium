@@ -181,11 +181,21 @@ public enum SessionHUDSparklineLayout {
     }
 }
 
+/// What a value does when it is wider than the room its row gives it.
+public enum SessionHUDValueTruncation: Equatable, Sendable {
+    /// Cut at the end with an ellipsis.
+    case tail
+    /// An address: the middle of the host gives way and the ":port" stays
+    /// whole (`SessionHUDAddressFit`).
+    case middleKeepingPort
+}
+
 /// One line of the panel: a mono label, its value, and optionally the one
 /// sentence that explains a value the user would otherwise misread.
 public struct SessionHUDRow: Equatable, Sendable {
     public let label: String
     public let value: String
+    public let truncation: SessionHUDValueTruncation
     /// `nil` for an ordinary reading. A tone is spent only where it changes
     /// what the user should do.
     public let tone: ViewerStatusTone?
@@ -207,6 +217,7 @@ public struct SessionHUDRow: Equatable, Sendable {
     public init(
         label: String,
         value: String,
+        truncation: SessionHUDValueTruncation = .tail,
         tone: ViewerStatusTone? = nil,
         isStale: Bool = false,
         note: String? = nil,
@@ -215,9 +226,10 @@ public struct SessionHUDRow: Equatable, Sendable {
     ) {
         self.label = label
         self.value = value
+        self.truncation = truncation
         self.tone = tone
         self.isStale = isStale
-        self.note = note
+        self.note = note.map(ViewerCopyWrapping.keepingTailTogether)
         self.trend = trend
         self.link = link
     }
@@ -260,16 +272,17 @@ public struct SessionHUDSection: Equatable, Sendable {
 
     public init(title: String, note: String? = nil, rows: [SessionHUDRow]) {
         self.title = title
-        self.note = note
+        self.note = note.map(ViewerCopyWrapping.keepingTailTogether)
         self.rows = rows
     }
 }
 
-/// How the sections sit on the panel. Two sections of parallel data with
-/// short values -- the two latency blocks -- are half the height and easier to
-/// compare side by side, and which of the two machines is slow is the question
-/// a person opens this panel to answer. The pairing is decided here rather
-/// than by the view so it is verifiable without a window.
+/// How the sections sit on the panel. A block is one section, or two drawn
+/// side by side under one eyebrow. `SessionHUDPanel` builds only single
+/// sections: a column is too narrow for the label width every full-width row
+/// shares, and values that start at different places are harder to read down
+/// than the height a pair saves. The layout is decided here rather than by the
+/// view so it is verifiable without a window.
 public enum SessionHUDBlock: Equatable, Sendable {
     case section(SessionHUDSection)
     /// The shared eyebrow, then the two columns under it. A column is under
@@ -346,44 +359,41 @@ public enum SessionHUDPanel {
                 hostAddress: telemetry.hostAddress
             )),
             .section(resolutionSection(telemetry, sample: sample, isStale: isStale, isSessionDown: isSessionDown)),
-            .columns(
-                title: "LATENCY",
-                SessionHUDSection(title: "THIS MACHINE", rows: [
-                    stageRow("RECEIVE", telemetry.clientMetrics.samples(for: .receive).p50, isStale: isSessionDown),
-                    stageRow("DECODE", telemetry.clientMetrics.samples(for: .decode).p50, isStale: isSessionDown),
-                    // Decode finishing to the frame reaching the screen,
-                    // the hold included -- never screen latency itself.
-                    stageRow("UPDATES", telemetry.clientMetrics.samples(for: .present).p50, isStale: isSessionDown),
-                    // What "PRESENT" means: the GPU's own completion signal,
-                    // not the instant `present(_:)` returned -- see
-                    // `MetalFramePresenter.completionLatency`.
-                    stageRow("PRESENT", telemetry.presentCompletionP50Nanoseconds, isStale: isSessionDown),
-                    // Latency this machine added on purpose, named as such and
-                    // placed before the figure it is part of. A hold of zero
-                    // is a session that has held nothing yet, not a session
-                    // that measured no hold.
-                    stageRow(
-                        "HOLD",
-                        telemetry.presentationHoldNanoseconds.flatMap { $0 > 0 ? $0 : nil },
-                        isStale: isSessionDown,
-                        note: "Added on this machine to steady the motion."
-                    ),
-                    stageRow(
-                        "END-TO-END",
-                        telemetry.clientMetrics.samples(for: .endToEnd).p50,
-                        isStale: isSessionDown,
-                        trend: telemetry.endToEndLatencyTrend.samples
-                    ),
-                    // Send to `inputApplied` reply, entirely local to the viewer --
-                    // see `SessionMetricStage.inputRoundTrip`.
-                    stageRow("INPUT RTT", telemetry.clientMetrics.samples(for: .inputRoundTrip).p50, isStale: isSessionDown)
-                ]),
-                SessionHUDSection(title: telemetry.hostName?.uppercased() ?? "HOST", rows: [
-                    stageRow("CAPTURE", sample?.capture?.p50Nanoseconds, isStale: isStale),
-                    stageRow("ENCODE", sample?.encode?.p50Nanoseconds, isStale: isStale),
-                    stageRow("SEND", sample?.send?.p50Nanoseconds, isStale: isStale)
-                ])
-            ),
+            .section(SessionHUDSection(title: "LATENCY \u{00B7} THIS MACHINE", rows: [
+                stageRow("RECEIVE", telemetry.clientMetrics.samples(for: .receive).p50, isStale: isSessionDown),
+                stageRow("DECODE", telemetry.clientMetrics.samples(for: .decode).p50, isStale: isSessionDown),
+                // Decode finishing to the frame reaching the screen,
+                // the hold included -- never screen latency itself.
+                stageRow("UPDATES", telemetry.clientMetrics.samples(for: .present).p50, isStale: isSessionDown),
+                // What "PRESENT" means: the GPU's own completion signal,
+                // not the instant `present(_:)` returned -- see
+                // `MetalFramePresenter.completionLatency`.
+                stageRow("PRESENT", telemetry.presentCompletionP50Nanoseconds, isStale: isSessionDown),
+                // Latency this machine added on purpose, named as such and
+                // placed before the figure it is part of. A hold of zero
+                // is a session that has held nothing yet, not a session
+                // that measured no hold.
+                stageRow(
+                    "HOLD",
+                    telemetry.presentationHoldNanoseconds.flatMap { $0 > 0 ? $0 : nil },
+                    isStale: isSessionDown,
+                    note: "Added on this machine to steady the motion."
+                ),
+                stageRow(
+                    "END-TO-END",
+                    telemetry.clientMetrics.samples(for: .endToEnd).p50,
+                    isStale: isSessionDown,
+                    trend: telemetry.endToEndLatencyTrend.samples
+                ),
+                // Send to `inputApplied` reply, entirely local to the viewer --
+                // see `SessionMetricStage.inputRoundTrip`.
+                stageRow("INPUT RTT", telemetry.clientMetrics.samples(for: .inputRoundTrip).p50, isStale: isSessionDown)
+            ])),
+            .section(SessionHUDSection(title: "LATENCY \u{00B7} \(telemetry.hostName?.uppercased() ?? "HOST")", rows: [
+                stageRow("CAPTURE", sample?.capture?.p50Nanoseconds, isStale: isStale),
+                stageRow("ENCODE", sample?.encode?.p50Nanoseconds, isStale: isStale),
+                stageRow("SEND", sample?.send?.p50Nanoseconds, isStale: isStale)
+            ])),
             .section(throughputSection(telemetry, sample: sample, isStale: isStale, isSessionDown: isSessionDown))
         ]
     }
@@ -392,6 +402,12 @@ public enum SessionHUDPanel {
     /// for the moment before anything has said who it is.
     private static func hostReference(_ hostName: String?) -> String {
         hostName ?? "the host"
+    }
+
+    /// `hostReference` where it opens a sentence: a name stays as given, and
+    /// only the fallback takes a capital.
+    private static func hostReferenceOpeningSentence(_ hostName: String?) -> String {
+        hostName.map(ViewerCopyWrapping.name) ?? "The host"
     }
 
     /// Every sub-line sentence on the panel ends with a period; the session
@@ -467,9 +483,9 @@ public enum SessionHUDPanel {
     private static func limitClause(_ reason: String?, hostName: String?) -> String? {
         switch reason {
         case FidelityLimitReason.encoder:
-            return "which \(hostReference(hostName))'s encoder cannot keep up with"
+            return "which \(hostReference(hostName))\u{2019}s encoder cannot keep up with"
         case FidelityLimitReason.link:
-            return "which the link cannot carry, by what this machine and \(hostReference(hostName)) measured"
+            return "which exceeds the link capacity measured by both machines"
         case FidelityLimitReason.viewer:
             return "which this machine cannot keep up with"
         default:
@@ -481,13 +497,12 @@ public enum SessionHUDPanel {
     /// is repeated as it arrived: the host plainly did report one, and
     /// showing nothing would be the viewer covering up that it is the older
     /// of the two.
-    private static func limitText(_ reason: String?, hostName: String?) -> String {
+    private static func limitText(_ reason: String, hostName: String?) -> String {
         switch reason {
-        case FidelityLimitReason.encoder: return "\(hostReference(hostName))'s encoder"
+        case FidelityLimitReason.encoder: return "\(hostReference(hostName))\u{2019}s encoder"
         case FidelityLimitReason.link: return "the link"
         case FidelityLimitReason.viewer: return "this machine"
-        case let .some(other) where !other.isEmpty: return other
-        default: return nothingToReport
+        default: return reason
         }
     }
 
@@ -541,16 +556,20 @@ public enum SessionHUDPanel {
                 label: "READINGS",
                 value: "none yet",
                 tone: nil,
-                note: "This host has sent no measurements. It may predate them."
+                note: "\(hostReferenceOpeningSentence(hostName)) has sent no measurements. It may predate them."
             )
         }
-        let addressRow = SessionHUDRow(label: "ADDRESS", value: hostAddress ?? unavailable)
+        let addressRow = SessionHUDRow(
+            label: "ADDRESS",
+            value: hostAddress ?? unavailable,
+            truncation: .middleKeepingPort
+        )
         let pointerRow = SessionHUDRow(
             label: "POINTER",
             value: isPointerCaptured ? "captured" : "free",
             tone: isPointerCaptured ? .warn : nil,
             note: isPointerCaptured
-                ? "\(ViewerKeyNames.escapeGesture) releases it back to this machine."
+                ? "\(ViewerKeyNames.pointerCapture) releases it back to this machine."
                 : nil
         )
         return SessionHUDSection(title: "SESSION", rows: [state, addressRow, telemetryRow, pointerRow])
@@ -620,14 +639,9 @@ public enum SessionHUDPanel {
         // The explanation goes after both numbers, never between them: these
         // two rows exist to be read against each other, and a sentence in the
         // gap breaks the rhythm exactly where the eye is comparing.
-        // Neither the frame rate nor the quality is a setting a person chose:
-        // both are limits the host measured, and the row says so in words so
-        // the number is never read as somebody's preference. The frame rate
-        // has no "full" value the viewer knows -- the rungs are the host's --
-        // so a reported reason is what marks it limited; the quality's own
-        // full value is 1.0, so it marks itself.
-        let isLimited = sample?.fidelityLimitReason != nil
-        return SessionHUDSection(title: "FIDELITY", rows: [
+        // The frame rate and the quality are each just their number: whether
+        // the host limited them, and by what, is the LIMITED BY row's to say.
+        var rows = [
             SessionHUDRow(label: "SIZE", value: pixels, isStale: isSessionDown),
             SessionHUDRow(
                 label: "APPLIED",
@@ -650,23 +664,37 @@ public enum SessionHUDPanel {
                 value: choiceText(telemetry.streamScalePreference)
             ),
             SessionHUDRow(
-                label: "FRAME RATE",
-                value: sample?.appliedFramesPerSecond
-                    .map { isLimited ? "limited to \($0) fps" : "\($0) fps" } ?? nothingToReport,
+                label: "TARGET FPS",
+                value: sample?.appliedFramesPerSecond.map { "\($0)" } ?? nothingToReport,
                 isStale: isStale
             ),
             SessionHUDRow(
                 label: "QUALITY",
-                value: sample?.qualityScale.map(qualityText) ?? nothingToReport,
-                isStale: isStale
-            ),
-            SessionHUDRow(
-                label: "LIMITED BY",
-                value: limitText(sample?.fidelityLimitReason, hostName: telemetry.hostName),
-                tone: !isStale && sample?.fidelityLimitReason != nil ? .warn : nil,
+                value: sample?.qualityScale.map { String(format: "%.0f%%", $0 * 100) } ?? nothingToReport,
                 isStale: isStale
             )
-        ])
+        ]
+        if let reason = sample?.fidelityLimitReason, !reason.isEmpty {
+            rows.append(SessionHUDRow(
+                label: "LIMITED BY",
+                value: limitText(reason, hostName: telemetry.hostName),
+                tone: isStale ? nil : .warn,
+                isStale: isStale
+            ))
+        } else if appliedTone != nil, sample?.sustainableScaleCeiling != nil {
+            // Held with no reason token, but at a ceiling the host measured:
+            // that ceiling, shown in the CEILING row, is what holds it.
+            rows.append(SessionHUDRow(
+                label: "LIMITED BY",
+                value: "\(hostReference(telemetry.hostName))\u{2019}s ceiling",
+                tone: .warn
+            ))
+        }
+        // Otherwise there is no reason to name: either nothing is held back,
+        // or the scale is held and nothing names what holds it. A row reading
+        // "none" or a bare dash would say the opposite under a warned APPLIED
+        // and nothing at all under a healthy one, so there is no row.
+        return SessionHUDSection(title: "FIDELITY", rows: rows)
     }
 
     private static func choiceText(_ preference: StreamScalePreference) -> String {
@@ -710,14 +738,13 @@ public enum SessionHUDPanel {
             ),
             SessionHUDRow(
                 label: "DROPPED HERE",
-                value: "\(telemetry.viewerDroppedBeforeDecode) before decode, "
-                    + "\(telemetry.viewerDroppedBeforePresent) before present",
+                value: "\(telemetry.viewerDroppedBeforeDecode) / \(telemetry.viewerDroppedBeforePresent)",
                 // Marked only while it is still growing. A total that stopped
                 // growing describes a moment that has passed, and colouring it
                 // would leave the panel amber for the rest of the session.
                 tone: telemetry.viewerDropsGrew && !isSessionDown ? .warn : nil,
                 isStale: isSessionDown,
-                note: "Given up on this machine, not sent by \(hostReference(telemetry.hostName))."
+                note: "Before decode / before present on this machine; not sent by \(hostReference(telemetry.hostName))."
             ),
             decoderRow(telemetry)
         ])
@@ -728,19 +755,15 @@ public enum SessionHUDPanel {
         guard telemetry.decoder == .softwareFallback else {
             return SessionHUDRow(label: "DECODER", value: value)
         }
+        let note = "Video is decoded in software, which uses more power."
         guard let guide = telemetry.softwareDecodeGuide else {
-            return SessionHUDRow(
-                label: "DECODER",
-                value: value,
-                tone: .warn,
-                note: "No hardware decoder was available; this machine is decoding in software."
-            )
+            return SessionHUDRow(label: "DECODER", value: value, tone: .warn, note: note)
         }
         return SessionHUDRow(
             label: "DECODER",
             value: value,
             tone: .warn,
-            note: "Video decoded on the CPU.",
+            note: note,
             link: SessionHUDLink(title: "Faster video", url: guide)
         )
     }
@@ -792,11 +815,6 @@ public enum SessionHUDPanel {
         case .unknown: return "not reported"
         case nil: return unavailable
         }
-    }
-
-    private static func qualityText(_ qualityScale: Double) -> String {
-        let percentage = String(format: "%.0f%%", qualityScale * 100)
-        return qualityScale < 1 ? "limited to \(percentage)" : percentage
     }
 
     private static func scaleText(_ scale: Double) -> String {

@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import CoreGraphics
 import Foundation
@@ -19,6 +20,13 @@ func runHostScreenPresencePromptTests() async {
         fatalError("HostScreenPresencePromptWindowController no longer has a stored property named \(name) of type \(T.self)")
     }
 
+    /// The words as typed, without the break points the prompt tidies.
+    func plain(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: HostTextFlow.noBreakSpace, with: " ")
+            .replacingOccurrences(of: HostTextFlow.nonBreakingHyphen, with: "-")
+    }
+
     do {
         // Eyebrow: names which app is asking, and asks for a real
         // screen -- "Allow Seeing and Controlling This Screen?" (the
@@ -28,9 +36,31 @@ func runHostScreenPresencePromptTests() async {
             content: HostScreenBadgeContent(deviceName: "Kestrel Laptop Pro", displayLabel: "Built-in Display")
         )
         expect(
-            eyebrow == "SENSORIUM HOST \u{00B7} HOST SCREEN REQUEST",
+            plain(eyebrow) == "SENSORIUM HOST \u{00B7} HOST SCREEN REQUEST",
             "the eyebrow names the app asking and what it asks for -- a host screen, not macOS's own Screen "
                 + "Sharing feature -- got: \(eyebrow)"
+        )
+        // At the widest tracking the whole eyebrow is wider than the prompt,
+        // so it wraps. "Sensorium Host" and "Host Screen Request" each stay in
+        // one piece and the separator stays with the words after it, so the
+        // one place it can break is before the separator and no line ends on
+        // it.
+        let nbsp = HostTextFlow.noBreakSpace
+        expect(
+            eyebrow == "SENSORIUM\(nbsp)HOST \u{00B7}\(nbsp)HOST\(nbsp)SCREEN\(nbsp)REQUEST",
+            "the eyebrow breaks only before the separator -- got \(eyebrow.debugDescription)"
+        )
+        let eyebrowField: NSTextField = field(
+            "eyebrow",
+            of: HostScreenPresencePromptWindowController(
+                content: HostScreenBadgeContent(deviceName: "Kestrel Laptop Pro", displayLabel: "Built-in Display")
+            ),
+            as: NSTextField.self
+        )
+        expect(
+            eyebrowField.maximumNumberOfLines == 0 && eyebrowField.lineBreakMode == .byWordWrapping,
+            "the eyebrow wraps instead of clipping its last word -- got maximumNumberOfLines "
+                + "\(eyebrowField.maximumNumberOfLines)"
         )
 
         print("PASS: the presence prompt's eyebrow reads Sensorium Host · Host Screen Request")
@@ -47,7 +77,7 @@ func runHostScreenPresencePromptTests() async {
             .foregroundColor, at: 0, effectiveRange: nil
         ) as? NSColor
         expect(
-            color == CanvasDesign.muted2.nsColor,
+            color == CanvasDesign.muted.nsColor,
             "a host-screen request is a normal ask, not an alert -- it keeps the neutral grey eyebrow colour every "
                 + "other status line uses, not the gold a missing permission or a failure gets -- got: \(String(describing: color))"
         )
@@ -64,7 +94,7 @@ func runHostScreenPresencePromptTests() async {
         )
         let subtitle: NSTextField = field("subtitle", of: controller, as: NSTextField.self)
         expect(
-            subtitle.stringValue == "If you allow, Kestrel Laptop Pro sees and controls \u{201C}\u{2060}Built-in Display\u{201D} "
+            plain(subtitle.stringValue) == "If you allow, Kestrel Laptop Pro sees and controls Built-in Display "
                 + "until you click Stop on the badge that stays on screen, or it disconnects. You\u{2019}re asked because "
                 + "this machine was used in the last "
                 + "few minutes.",
@@ -77,23 +107,98 @@ func runHostScreenPresencePromptTests() async {
     }
 
     do {
-        // A display label containing its own commas must not be read
-        // as more clauses of the surrounding sentence.
-        let longLabel = "LG UltraFine 5K Display, connected over Thunderbolt 3 (Left of Built-in Display)"
+        // A display name is a name, written bare as it is everywhere else
+        // the host shows it, commas and all.
+        let longLabel = HostScreenArmingPresentation.qualifiedDisplayLabel(
+            "LG UltraFine 5K Display, connected over Thunderbolt 3", by: "left"
+        )
         let controller = HostScreenPresencePromptWindowController(
             content: HostScreenBadgeContent(deviceName: "Kestrel Laptop Pro", displayLabel: longLabel)
         )
         let subtitle: NSTextField = field("subtitle", of: controller, as: NSTextField.self)
         expect(
-            subtitle.stringValue == "If you allow, Kestrel Laptop Pro sees and controls \u{201C}\u{2060}\(longLabel)\u{201D} "
+            plain(subtitle.stringValue) == "If you allow, Kestrel Laptop Pro sees and controls \(longLabel) "
                 + "until you click Stop on the badge that stays on screen, or it disconnects. You\u{2019}re asked because "
                 + "this machine was used in the last "
                 + "few minutes.",
-            "curly quotes around the label mark where it starts and ends, so its own commas and parentheses are "
-                + "never mistaken for more clauses of the surrounding sentence -- got: \(subtitle.stringValue)"
+            "the display label stands in the sentence unquoted, as the badge and status card show it -- got: "
+                + "\(subtitle.stringValue)"
         )
 
-        print("PASS: the presence prompt's subtitle quotes a display label that carries its own commas")
+        print("PASS: the presence prompt's subtitle names a display label bare, as every other host surface does")
+    }
+
+    do {
+        // Where a line may break: no line ends on "a", the device and a
+        // display label that fits stay whole, a label too long to fit never
+        // splits its first two words, and "minutes." never stands alone.
+        let nbsp = HostTextFlow.noBreakSpace
+        let controller = HostScreenPresencePromptWindowController(
+            content: HostScreenBadgeContent(deviceName: "Kestrel Laptop", displayLabel: "LG UltraFine 5K Display")
+        )
+        let headline: NSTextField = field("headline", of: controller, as: NSTextField.self)
+        let subtitle: NSTextField = field("subtitle", of: controller, as: NSTextField.self)
+        expect(
+            headline.stringValue == "Kestrel\(nbsp)Laptop wants to see and control a\(nbsp)display of this\(nbsp)machine.",
+            "the headline holds the device name whole and never ends a line on \"a\" -- got \(headline.stringValue.debugDescription)"
+        )
+        expect(
+            subtitle.stringValue.contains("controls LG\(nbsp)UltraFine\(nbsp)5K\(nbsp)Display until")
+                && subtitle.stringValue.hasSuffix("last few\(nbsp)minutes."),
+            "a display label that fits stays whole and \"minutes.\" keeps \"few\" -- got \(subtitle.stringValue.debugDescription)"
+        )
+
+        let longLabel = HostScreenPresencePromptWindowController(
+            content: HostScreenBadgeContent(
+                deviceName: "Kestrel Laptop",
+                displayLabel: HostScreenArmingPresentation.qualifiedDisplayLabel(
+                    "LG UltraFine 5K Display, connected over Thunderbolt 3", by: "left"
+                )
+            )
+        )
+        let longSubtitle: NSTextField = field("subtitle", of: longLabel, as: NSTextField.self)
+        expect(
+            longSubtitle.stringValue.contains("controls LG\(nbsp)UltraFine 5K Display, connected"),
+            "a display label too long to fit never splits its first two words -- got \(longSubtitle.stringValue.debugDescription)"
+        )
+
+        print("PASS: the presence prompt breaks lines only where a reader can follow them")
+    }
+
+    do {
+        // A device name that fits a line of its own but not what is left of
+        // the body's first line moves whole to the next line: a name never
+        // breaks at its own spaces or hyphens when it fits on one.
+        let controller = HostScreenPresencePromptWindowController(
+            content: HostScreenBadgeContent(
+                deviceName: "Kestrel Field Station Sixteen-Inch Laptop (2024)",
+                displayLabel: "Built-in Display"
+            )
+        )
+        let subtitle: NSTextField = field("subtitle", of: controller, as: NSTextField.self)
+        let window: NSPanel = field("window", of: controller, as: NSPanel.self)
+        let width = window.contentRect(forFrameRect: window.frame).width - CanvasDesign.Space.lg * 2
+
+        let storage = NSTextStorage(string: subtitle.stringValue, attributes: [.font: subtitle.font as Any])
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let manager = NSLayoutManager()
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var glyphRange = NSRange()
+        manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &glyphRange)
+        let characterRange = manager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        let firstLine = (subtitle.stringValue as NSString).substring(with: characterRange)
+
+        expect(
+            plain(firstLine).trimmingCharacters(in: .whitespaces) == "If you allow,"
+                && subtitle.stringValue.contains(HostTextFlow.whole("Kestrel Field Station Sixteen-Inch Laptop (2024)")),
+            "the body's first line holds only \"If you allow,\" and the device name follows whole -- got "
+                + "\(firstLine.debugDescription)"
+        )
+
+        print("PASS: a long device name that fits a line stays whole in the body, on a line of its own")
     }
 
     do {
@@ -211,7 +316,7 @@ func runHostScreenPresencePromptTests() async {
         let headline: NSTextField = field("headline", of: controller, as: NSTextField.self)
         let subtitle: NSTextField = field("subtitle", of: controller, as: NSTextField.self)
         expect(
-            headline.stringValue == "Kestrel Laptop Pro wants to see and control a display of this machine",
+            plain(headline.stringValue) == "Kestrel Laptop Pro wants to see and control a display of this machine.",
             "the headline asks for one display, the same thing the subtitle names, not this machine's whole screen "
                 + "-- got: \(headline.stringValue)"
         )
@@ -423,3 +528,4 @@ func runHostScreenPresencePromptTests() async {
         print("PASS: the presence prompt cannot be hidden by the app's own Hide")
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import Foundation
 
@@ -99,6 +100,36 @@ package enum CanvasHostTestHooks {
         return (textOriginX, hint.frame.minX)
     }
 
+    /// The editor's opening text and the face it is set in.
+    @MainActor
+    package static func workspaceEditorContent(
+        frame: NSRect,
+        canvas: CanvasWorkspacePlacement
+    ) -> (text: String, font: NSFont?) {
+        let view = WorkspaceContentView(frame: frame, canvas: canvas)
+        return (view.editor.string, view.editor.font)
+    }
+
+    /// The column the editor's opening text is set in: the width its text
+    /// container allows, and what the opening text lays out to -- the widest
+    /// line and how many lines.
+    @MainActor
+    package static func workspaceEditorTextColumn(
+        frame: NSRect,
+        canvas: CanvasWorkspacePlacement
+    ) -> (containerWidth: CGFloat, usedWidth: CGFloat, lineCount: Int) {
+        let view = WorkspaceContentView(frame: frame, canvas: canvas)
+        guard let container = view.editor.textContainer, let layout = view.editor.layoutManager else {
+            fatalError("expected WorkspaceContentView's editor to have a text container and layout manager")
+        }
+        layout.ensureLayout(for: container)
+        var lineCount = 0
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, _, _ in
+            lineCount += 1
+        }
+        return (container.size.width, layout.usedRect(for: container).width, lineCount)
+    }
+
     /// The launcher's own status row and the hint below it, laid out for a
     /// status applied directly through `testApplyStatus`, bypassing the
     /// relay's async hop.
@@ -162,6 +193,54 @@ package enum CanvasHostTestHooks {
         return view.testLayoutTexts()
     }
 
+    /// The status card the Host Setup window draws: the width Auto Layout
+    /// gave it, and the frame of every text inside it.
+    @MainActor
+    package static func hostSetupStatusCard(_ controller: HostSetupWindowController) -> (width: CGFloat, textFrames: [NSRect]) {
+        guard let panel = Mirror(reflecting: controller).children.first(where: { $0.label == "panel" })?.value as? HostOperatorPanelView else {
+            fatalError("HostSetupWindowController no longer has a stored property named panel")
+        }
+        panel.superview?.layoutSubtreeIfNeeded()
+        return (panel.bounds.width, panel.testLayoutFrames())
+    }
+
+    /// The menu-bar card after the menu it hangs in has grown to `width`, as it
+    /// does when a longer row (a paired machine's name) is added: whether the
+    /// menu would stretch it, and the frame of every text inside it.
+    @MainActor
+    package static func menuBarPanelAfterMenuWidens(
+        _ presence: HostMenuBarPresence,
+        to width: CGFloat
+    ) -> (stretches: Bool, width: CGFloat, textFrames: [NSRect]) {
+        guard let panel = Mirror(reflecting: presence).children.first(where: { $0.label == "panel" })?.value as? HostOperatorPanelView else {
+            fatalError("HostMenuBarPresence no longer has a stored property named panel")
+        }
+        let stretches = panel.autoresizingMask.contains(.width)
+        panel.setFrameSize(NSSize(width: width, height: panel.frame.height))
+        return (stretches, panel.frame.width, panel.testLayoutFrames())
+    }
+
+    /// The menu-bar panel drawn into a bitmap from inside a window that is
+    /// never shown, the way a menu hosts it, for judging the pixels a person
+    /// would see. A view with no window is colour-converted on the way into a
+    /// bitmap and its thin glyphs come out darker than their token, so one is
+    /// not measured.
+    @MainActor
+    package static func menuBarPanelImage(_ presentation: HostOperatorPresentation) -> CGImage? {
+        let view = HostOperatorPanelView()
+        view.presentation = presentation
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: view.frame.size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
+        )
+        window.contentView = view
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep.cgImage
+    }
+
     /// Fires the Host Setup window's pairing countdown tick synchronously --
     /// the same routine its own one-second `Timer` calls while a pairing
     /// code is showing, without a test waiting on a real `Timer`.
@@ -178,3 +257,4 @@ package enum CanvasHostTestHooks {
         controller.isPairingCountdownTickerRunning
     }
 }
+#endif

@@ -12,9 +12,10 @@
 # Usage:
 #   Scripts/linux-headless-session.sh [options] -- <command> [arguments...]
 #
-#   --width N       virtual output width in pixels (default 1280)
-#   --height N      virtual output height in pixels (default 800)
-#   --scale F       virtual output scale (default 1.0)
+#   --width N       virtual output width in logical pixels (default 1280)
+#   --height N      virtual output height in logical pixels (default 800)
+#   --scale F       virtual output scale (default 1.0); the output is
+#                   width x scale by height x scale device pixels
 #   --seconds N     how long the command is left running before the
 #                   screenshot is taken (default 8)
 #   --shot PATH     where the screenshot is written (default
@@ -47,6 +48,15 @@ if [ "${1-}" = "--inner" ]; then
         exit 1
     fi
     echo "harness: nested compositor on $WAYLAND_DISPLAY"
+    # KWin 6.7 grows the virtual output's framebuffer by --scale but leaves
+    # the output itself at scale 1, so a client would draw at 1x. Set the
+    # scale on the output, as the display settings would.
+    if [ "$SENSORIUM_HARNESS_SCALE" != "1" ] && [ "$SENSORIUM_HARNESS_SCALE" != "1.0" ]; then
+        if ! kscreen-doctor "output.Virtual-0.scale.$SENSORIUM_HARNESS_SCALE" >/dev/null 2>&1; then
+            echo "harness: could not set the virtual output's scale to $SENSORIUM_HARNESS_SCALE" >&2
+            exit 1
+        fi
+    fi
 
     sh -c "$SENSORIUM_HARNESS_COMMAND" >"$SENSORIUM_HARNESS_LOG" 2>&1 &
     command_pid=$!
@@ -82,7 +92,9 @@ if [ "${1-}" = "--inner" ]; then
         sleep 1
         waited=$((waited + 1))
     done
+    terminated_by_harness=0
     if kill -0 "$command_pid" 2>/dev/null; then
+        terminated_by_harness=1
         kill -TERM "$command_pid" 2>/dev/null
         for _ in $(seq 1 10); do
             kill -0 "$command_pid" 2>/dev/null || break
@@ -92,7 +104,12 @@ if [ "${1-}" = "--inner" ]; then
             kill -KILL "$command_pid" 2>/dev/null
         fi
     fi
-    wait "$command_pid" 2>/dev/null
+    final_status=0
+    wait "$command_pid" 2>/dev/null || final_status=$?
+    if [ -z "$command_exit_status" ] && [ "$terminated_by_harness" = 0 ] && [ "$final_status" -ne 0 ]; then
+        echo "harness: command exited with status $final_status after the screenshot" >&2
+        exit_status=1
+    fi
     echo "harness: the command ended"
     echo "harness: exit status $exit_status" >>"$SENSORIUM_HARNESS_LOG"
     exit "$exit_status"
@@ -135,10 +152,13 @@ export SENSORIUM_HARNESS_SHOT="$shot"
 export SENSORIUM_HARNESS_LOG="$log"
 export SENSORIUM_HARNESS_SECONDS="$seconds"
 export SENSORIUM_HARNESS_WAIT="$wait_after_shot"
+export SENSORIUM_HARNESS_SCALE="$scale"
 export SENSORIUM_HARNESS_OUTER_WAYLAND_DISPLAY="${WAYLAND_DISPLAY-}"
 inner_command="$(printf '%q' "$self") --inner"
 # A nested compositor of its own, never the one the person is looking at.
-exec env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+config_dir=$(mktemp -d "${TMPDIR:-/tmp}/sensorium-kwin.XXXXXX") || exit 1
+trap 'rm -rf -- "$config_dir"' EXIT
+env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME="$config_dir" \
     dbus-run-session -- \
-    kwin_wayland --virtual --width "$width" --height "$height" --scale "$scale" \
+    kwin_wayland --virtual --socket "sensorium-harness-$$" --width "$width" --height "$height" --scale "$scale" \
     --no-lockscreen --exit-with-session "$inner_command"

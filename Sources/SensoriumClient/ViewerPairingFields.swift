@@ -1,5 +1,6 @@
 #if canImport(AppKit)
 import AppKit
+import SensoriumCore
 import Foundation
 
 /// The controls the viewer's own forms are built from, in one place so a
@@ -41,12 +42,14 @@ enum ViewerFormControls {
         return field
     }
 
+    /// The muted token, not `muted2`: that one is under 4.5:1 on the field's fill,
+    /// and the placeholder is the only thing a person reads in an empty field.
     static func placeholder(_ text: String, mono: Bool, size: CGFloat) -> NSAttributedString {
         NSAttributedString(
             string: text,
             attributes: [
                 .font: ViewerDesign.font(mono: mono, size: size),
-                .foregroundColor: ViewerDesign.muted2.nsColor
+                .foregroundColor: ViewerDesign.muted.nsColor
             ]
         )
     }
@@ -67,16 +70,19 @@ enum ViewerFormControls {
         field.isBordered = false
         field.focusRingType = .none
         field.wantsLayer = true
-        field.layer?.backgroundColor = ViewerDesign.bg4.cgColor
+        field.layer?.setAppearanceColor(ViewerDesign.bg4.nsColor, for: "backgroundColor")
         field.layer?.cornerRadius = ViewerDesign.Radius.base
         field.layer?.borderWidth = 1
-        field.layer?.borderColor = ViewerDesign.line.cgColor
+        field.layer?.setAppearanceColor(ViewerDesign.line.nsColor, for: "borderColor")
         return field
     }
 
-    /// The gap `linkButton`'s own icon sits at ahead of its title. NSButton
-    /// has no spacing property between an image and a title beside it, so
-    /// this is baked into the icon itself as transparent trailing margin.
+    /// The column a `linkButton`'s icon is centred in, and the gap after it
+    /// before the title. Icons differ in width, so a column of one width puts
+    /// every link's title at the same x. NSButton has no spacing property
+    /// between an image and a title beside it, so both are baked into the
+    /// icon itself as transparent margin.
+    private static let linkIconSlotWidth: CGFloat = 16
     private static let linkIconTitleGap: CGFloat = 4
 
     /// A word that acts, drawn as text rather than as a control: the way back,
@@ -97,7 +103,7 @@ enum ViewerFormControls {
         if let symbol,
            let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                .withSymbolConfiguration(NSImage.SymbolConfiguration(scale: .small)) {
-            button.image = withTrailingGap(icon, linkIconTitleGap)
+            button.image = inIconSlot(icon, slot: linkIconSlotWidth, gap: linkIconTitleGap)
             button.imagePosition = .imageLeading
             button.imageHugsTitle = true
             button.contentTintColor = ViewerDesign.accent.nsColor
@@ -105,12 +111,17 @@ enum ViewerFormControls {
         return button
     }
 
-    /// A copy of `image`, widened by `gap` points of transparent margin on
-    /// its trailing edge -- see `linkIconTitleGap`.
-    private static func withTrailingGap(_ image: NSImage, _ gap: CGFloat) -> NSImage {
-        let padded = NSImage(size: NSSize(width: image.size.width + gap, height: image.size.height))
+    /// A copy of `image` centred in a transparent `slot` points wide, followed
+    /// by `gap` more -- see `linkIconSlotWidth`. An icon wider than the slot
+    /// widens it rather than being clipped.
+    private static func inIconSlot(_ image: NSImage, slot: CGFloat, gap: CGFloat) -> NSImage {
+        let slotWidth = max(slot, ceil(image.size.width))
+        let padded = NSImage(size: NSSize(width: slotWidth + gap, height: image.size.height))
         padded.lockFocus()
-        image.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+        image.draw(
+            at: NSPoint(x: (slotWidth - image.size.width) / 2, y: 0),
+            from: .zero, operation: .sourceOver, fraction: 1
+        )
         padded.unlockFocus()
         padded.isTemplate = image.isTemplate
         return padded
@@ -136,13 +147,16 @@ enum ViewerFormControls {
     }
 
     static func style(_ button: NSButton, title: String, isPrimary: Bool, isEnabled: Bool) {
+        // The fill and border below are the layer's; set on a button that has
+        // none yet they are dropped.
+        button.wantsLayer = true
         button.isEnabled = isEnabled
         let filled = isPrimary && isEnabled
-        button.layer?.backgroundColor = filled
-            ? ViewerDesign.accent.cgColor
-            : ViewerDesign.chromeBg2.cgColor
+        button.layer?.setAppearanceColor(filled
+            ? ViewerDesign.accent.nsColor
+            : ViewerDesign.chromeBg2.nsColor, for: "backgroundColor")
         button.layer?.borderWidth = filled ? 0 : 1
-        button.layer?.borderColor = ViewerDesign.line.cgColor
+        button.layer?.setAppearanceColor(ViewerDesign.line.nsColor, for: "borderColor")
         let color: ViewerColor
         if filled {
             color = ViewerDesign.chromeBg
@@ -166,9 +180,31 @@ enum ViewerFormControls {
 /// length, the same fix `ViewerActionButton` makes for the status panel's
 /// own buttons.
 final class ViewerFormActionButton: NSButton {
+    override class var cellClass: AnyClass? {
+        get { ViewerFormActionButtonCell.self }
+        set {}
+    }
+
     override var intrinsicContentSize: NSSize {
         let titleWidth = ceil(attributedTitle.size().width)
         return NSSize(width: titleWidth + ViewerDesign.Space.md * 2, height: 32)
+    }
+}
+
+/// Retains AppKit's title layout while using the authored colour, which
+/// AppKit otherwise lightens for a disabled button.
+final class ViewerFormActionButtonCell: NSButtonCell {
+    override func drawTitle(
+        _ title: NSAttributedString,
+        withFrame frame: NSRect,
+        in controlView: NSView
+    ) -> NSRect {
+        let drawnTitle = NSMutableAttributedString(attributedString: title)
+        if attributedTitle.length > 0,
+           let color = attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) {
+            drawnTitle.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: drawnTitle.length))
+        }
+        return super.drawTitle(drawnTitle, withFrame: frame, in: controlView)
     }
 }
 
@@ -234,6 +270,9 @@ final class ViewerPairingFieldCell: NSTextFieldCell {
     override func setUpFieldEditorAttributes(_ textObj: NSText) -> NSText {
         let editor = super.setUpFieldEditorAttributes(textObj)
         if let textView = editor as? NSTextView {
+            // The editor pads its lines by 2pt, which the cell's own drawing
+            // does not, so typed text would start right of the same text at rest.
+            textView.textContainer?.lineFragmentPadding = 0
             textView.insertionPointColor = ViewerDesign.accentHi.nsColor
             textView.selectedTextAttributes = [
                 .backgroundColor: ViewerDesign.selection.nsColor,

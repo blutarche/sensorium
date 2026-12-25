@@ -1,9 +1,19 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
+#if canImport(CoreMedia)
 import CoreMedia
+#endif
+#if canImport(CoreVideo)
 import CoreVideo
+#endif
 import Foundation
+#if canImport(Network)
 import Network
+#endif
+#if canImport(ScreenCaptureKit)
 import ScreenCaptureKit
+#endif
 import SensoriumCore
 import SensoriumHost
 
@@ -324,12 +334,10 @@ func runHostScreenArmingTests() async {
 
     do {
         // The card title is the name a device gave, never a fingerprint of
-        // its key -- and when a name is known, the key becomes a small
-        // secondary line instead of disappearing, so two machines someone
-        // named alike can still be told apart. A device with no recorded
-        // name keeps the fingerprint as its title, exactly as
-        // `ApprovedDeviceDisplayName` already falls back, and gets no
-        // second line repeating the same fingerprint underneath it.
+        // its key, with the key as a small secondary line so two machines
+        // someone named alike can still be told apart. A device with no
+        // recorded name is titled "Unnamed machine" and gets the same key
+        // line, so every row reads alike.
         let namedKey = Data([0x5D, 0xB7, 0x42, 0xA2, 0x01])
         let unnamedKey = Data([0x5D, 0xB7, 0x42, 0xA2, 0x02])
         expect(
@@ -342,21 +350,21 @@ func runHostScreenArmingTests() async {
         )
         let rows = HostScreenArmingPresentation.pairedMachineRows(
             approvedDevices: [
-                (namedKey, "kestrel-mbp"),
+                (namedKey, "kestrel-laptop"),
                 (unnamedKey, nil)
             ],
             arming: HostScreenArming()
         )
         expect(
-            rows[0].deviceName == "kestrel-mbp" && rows[0].keyFingerprintLine == "Key 5DB742A2",
+            rows[0].deviceName == "kestrel-laptop" && rows[0].keyFingerprintLine == "Key 5DB742A2",
             "a named device's title is the name it gave, with its key fingerprint on a small secondary line -- got title \(rows[0].deviceName), line \(rows[0].keyFingerprintLine ?? "nil")"
         )
         expect(
-            rows[1].deviceName == "Machine 5DB742A2" && rows[1].keyFingerprintLine == nil,
-            "a device with no recorded name keeps the fingerprint as its title, and gets no redundant second line -- got title \(rows[1].deviceName), line \(rows[1].keyFingerprintLine ?? "nil")"
+            rows[1].deviceName == "Unnamed machine" && rows[1].keyFingerprintLine == "Key 5DB742A2",
+            "a device with no recorded name is titled Unnamed machine and shows its key line like every other row -- got title \(rows[1].deviceName), line \(rows[1].keyFingerprintLine ?? "nil")"
         )
 
-        print("PASS: a paired-machine row is titled by name with the fingerprint beneath, or by fingerprint alone when no name is known")
+        print("PASS: a paired-machine row is titled by name, or Unnamed machine, with the key line beneath either way")
     }
 
     do {
@@ -563,6 +571,23 @@ func runHostScreenArmingTests() async {
             "a display whose name nothing else shares keeps the plain sentence, with no disambiguator appended"
         )
 
+        // The badge, the prompt and the session record name a display with
+        // the same list of labels the sentence above is built from, and a
+        // qualified label has one form wherever it is composed.
+        expect(
+            HostScreenArmingPresentation.displayLabels(for: [mainDisplay, leftExternal, rightExternal])
+                == [
+                    "Built-in Display",
+                    HostScreenArmingPresentation.qualifiedDisplayLabel("External Display", by: "left"),
+                    HostScreenArmingPresentation.qualifiedDisplayLabel("External Display", by: "right")
+                ],
+            "a display told apart from another is its label, a space and the qualifier in parentheses"
+        )
+        expect(
+            HostScreenArmingPresentation.qualifiedDisplayLabel("External Display", by: "left") == "External Display (left)",
+            "the form is the one the paired machines list reads, External Display (left)"
+        )
+
         print("PASS: sharedDisplaysLine tells two identically-named displays apart by pixel size, then position, then id, leaving a lone display's name alone")
     }
 
@@ -641,7 +666,7 @@ func runHostScreenArmingTests() async {
             id: 10, pixelWidth: 1, pixelHeight: 1, modeWidth: 1, modeHeight: 1,
             modePixelWidth: 1, modePixelHeight: 1, bounds: .zero, online: true,
             builtin: false, main: false, vendorNumber: 0x0A, modelNumber: 0x0A,
-            name: "MPG321UX OLED"
+            name: "Wide Monitor"
         )
         let unnamedExternal = DisplaySnapshot(
             id: 11, pixelWidth: 1, pixelHeight: 1, modeWidth: 1, modeHeight: 1,
@@ -649,7 +674,7 @@ func runHostScreenArmingTests() async {
             builtin: false, main: false, vendorNumber: 0x0B, modelNumber: 0x0B
         )
         expect(
-            HostScreenArmingPresentation.displayLabel(for: named) == "MPG321UX OLED",
+            HostScreenArmingPresentation.displayLabel(for: named) == "Wide Monitor",
             "a display macOS named reads by that name, not by its kind"
         )
         expect(
@@ -661,22 +686,22 @@ func runHostScreenArmingTests() async {
             id: 12, pixelWidth: 1, pixelHeight: 1, modeWidth: 1, modeHeight: 1,
             modePixelWidth: 1, modePixelHeight: 1, bounds: .zero, online: true,
             builtin: false, main: false, vendorNumber: 0x0C, modelNumber: 0x0C,
-            name: "LS27A800U"
+            name: "Desk Monitor"
         )
         let secondOfSameModel = DisplaySnapshot(
             id: 13, pixelWidth: 1, pixelHeight: 1, modeWidth: 1, modeHeight: 1,
             modePixelWidth: 1, modePixelHeight: 1, bounds: .zero, online: true,
             builtin: false, main: false, vendorNumber: 0x0D, modelNumber: 0x0D,
-            name: "LS27A800U"
+            name: "Desk Monitor"
         )
         expect(
             HostScreenArmingPresentation.displayLabels(for: [firstOfSameModel, secondOfSameModel])
-                == ["LS27A800U", "LS27A800U (2)"],
+                == ["Desk Monitor", "Desk Monitor (2)"],
             "two displays macOS gave the identical name are told apart by offer order, the first plain and the second suffixed -- never by size or position, which a name collision may share too"
         )
         expect(
             HostScreenArmingPresentation.displayLabels(for: [named, unnamedExternal])
-                == ["MPG321UX OLED", "External Display"],
+                == ["Wide Monitor", "External Display"],
             "a named display never collides with an unnamed one's generic kind label"
         )
 
@@ -694,7 +719,7 @@ func runHostScreenArmingTests() async {
             activeDisplays: [firstOfSameModel, secondOfSameModel]
         )
         expect(
-            rows[0].sharedDisplaysLine == "May share LS27A800U and LS27A800U (2).",
+            rows[0].sharedDisplaysLine == "May share Desk Monitor and Desk Monitor (2).",
             "the Share host screen row's own sentence carries the same name-collision suffix"
         )
 

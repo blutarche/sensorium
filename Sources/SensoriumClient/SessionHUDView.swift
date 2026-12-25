@@ -16,11 +16,34 @@ import CoreText
 @MainActor
 public final class SessionHUDView: NSView {
     private let stack = NSStackView()
+    private let scrollView = NSScrollView()
+    private let document = SessionHUDDocumentView()
     private var blockViews: [SessionHUDBlockView] = []
     private var telemetry: SessionHUDSnapshot?
     private var session: ViewerSessionStatus?
 
     public static let panelWidth: CGFloat = 320
+
+    /// The scroll thumb is drawn here rather than by the scroll view, so its
+    /// place is stated once for both the drawing and the layout that keeps
+    /// content clear of it.
+    static let scrollThumbWidth: CGFloat = ViewerChromeMetrics.Diagnostics.scrollThumbWidth
+    static let scrollThumbTrailingInset: CGFloat = ViewerChromeMetrics.Diagnostics.scrollThumbTrailingInset
+    public static var scrollThumbMinX: CGFloat { panelWidth - scrollThumbTrailingInset - scrollThumbWidth }
+
+    /// Clear space kept between the thumb and the frame of anything else on
+    /// the panel. A sparkline's stroke runs about 1 pt past its frame, and the
+    /// ink should still end 8 pt (16 px at 2x) short of the thumb.
+    static let scrollThumbClearance: CGFloat = ViewerChromeMetrics.Diagnostics.scrollThumbClearance
+
+    /// The right margin content stays out of, so nothing sits against the
+    /// thumb. It is wider than the left one, which has no thumb beside it.
+    public static var contentTrailingInset: CGFloat { ViewerChromeMetrics.Diagnostics.contentTrailingInset }
+
+    /// What a row, note or sparkline has to lay out in.
+    static var contentWidth: CGFloat {
+        panelWidth - ViewerDesign.Space.sm - contentTrailingInset
+    }
 
     /// `TelemetryAttentionThreshold`'s verdict on the whole reading, carried
     /// by the panel's own border so a session going bad is visible to someone
@@ -44,16 +67,41 @@ public final class SessionHUDView: NSView {
         // rows, pulling a short column out of line with the one beside it.
         stack.setHuggingPriority(.required, for: .vertical)
         setContentHuggingPriority(.required, for: .vertical)
-        addSubview(stack)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.scrollerKnobStyle = .light
+        scrollView.autohidesScrollers = false
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(viewportChanged),
+            name: NSView.boundsDidChangeNotification, object: scrollView.contentView
+        )
+        scrollView.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        addSubview(scrollView)
 
         let inset = ViewerDesign.Space.sm
+        // The panel's padding is where the scrolled readings are clipped, not
+        // space inside the document: a row scrolling past the top or bottom
+        // edge is cut at the padding, never at the border.
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: Self.panelWidth),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: inset),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset)
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor, constant: inset),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset),
+            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: inset),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -Self.contentTrailingInset),
+            stack.topAnchor.constraint(equalTo: document.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor)
         ])
+        let contentHeight = heightAnchor.constraint(equalTo: document.heightAnchor, constant: inset * 2)
+        contentHeight.priority = .defaultLow
+        contentHeight.isActive = true
     }
 
     @available(*, unavailable)
@@ -79,6 +127,24 @@ public final class SessionHUDView: NSView {
         (isAttentionWorthy ? ViewerDesign.warn : ViewerDesign.chromeBorder2).nsColor.setStroke()
         border.lineWidth = 1
         border.stroke()
+
+        let visible = document.visibleRect
+        guard document.bounds.height > visible.height + 1 else { return }
+        let trackHeight = max(0, bounds.height - ViewerDesign.Space.sm * 2)
+        let thumbHeight = max(24, trackHeight * visible.height / document.bounds.height)
+        let progress = visible.minY / (document.bounds.height - visible.height)
+        let thumb = NSRect(
+            x: Self.scrollThumbMinX,
+            y: ViewerDesign.Space.sm + (trackHeight - thumbHeight) * (1 - progress),
+            width: Self.scrollThumbWidth,
+            height: min(trackHeight, thumbHeight)
+        )
+        ViewerDesign.muted.nsColor.setFill()
+        NSBezierPath(roundedRect: thumb, xRadius: 1.5, yRadius: 1.5).fill()
+    }
+
+    @objc private func viewportChanged() {
+        needsDisplay = true
     }
 
     /// The per-surface reading, pushed once per telemetry tick.
@@ -117,6 +183,10 @@ public final class SessionHUDView: NSView {
             view.update(block)
         }
     }
+}
+
+private final class SessionHUDDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 /// One entry in the panel's vertical run: a single section, or two of them
@@ -186,6 +256,13 @@ private final class SessionHUDBlockView: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             columns.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
+        // A stacked section is as wide as the panel, not as its widest row: a
+        // heading longer than the rows under it would otherwise be cut short.
+        if !isColumns {
+            for section in sectionViews {
+                section.widthAnchor.constraint(equalTo: columns.widthAnchor).isActive = true
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -215,7 +292,7 @@ private enum SessionHUDEyebrow {
             string: text,
             attributes: [
                 .font: ViewerDesign.font(mono: true, size: size, weight: .medium),
-                .foregroundColor: ViewerDesign.muted2.nsColor,
+                .foregroundColor: ViewerDesign.muted.nsColor,
                 .kern: ViewerDesign.kern(ViewerDesign.Tracking.widest, size: size)
             ]
         )
@@ -252,10 +329,10 @@ private final class SessionHUDSectionView: NSView {
         title.translatesAutoresizingMaskIntoConstraints = false
         note.translatesAutoresizingMaskIntoConstraints = false
         note.font = ViewerDesign.font(mono: false, size: 11)
-        note.textColor = ViewerDesign.muted2.nsColor
+        note.textColor = ViewerDesign.muted.nsColor
         note.maximumNumberOfLines = 3
         note.lineBreakMode = .byWordWrapping
-        note.preferredMaxLayoutWidth = SessionHUDView.panelWidth - ViewerDesign.Space.sm * 2
+        note.preferredMaxLayoutWidth = SessionHUDView.contentWidth
 
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.orientation = .vertical
@@ -342,13 +419,13 @@ private final class SessionHUDRowView: NSView {
         // Subordinate to the value it qualifies, by weight and by indent: it
         // is a disclosure about that number, not another reading.
         note.font = ViewerDesign.font(mono: false, size: 11)
-        note.textColor = ViewerDesign.muted2.nsColor
+        note.textColor = ViewerDesign.muted.nsColor
         note.maximumNumberOfLines = 3
         note.lineBreakMode = .byWordWrapping
         // Wraps inside whatever it is actually in: a column is under half the
         // panel, and a note measured against the full width silently
         // truncates there instead of wrapping.
-        let contentWidth = SessionHUDView.panelWidth - ViewerDesign.Space.sm * 2
+        let contentWidth = SessionHUDView.contentWidth
         let columnWidth = isNarrow ? (contentWidth - ViewerDesign.Space.md) / 2 : contentWidth
         note.preferredMaxLayoutWidth = columnWidth - ViewerDesign.Space.xs
         let labelWidth = isNarrow ? Self.narrowLabelColumnWidth : Self.labelColumnWidth
@@ -456,6 +533,18 @@ private final class SessionHUDRowView: NSView {
             // is doing.
             sparkline.lineColor = ViewerDesign.accent2.nsColor
             sparkline.samples = trend
+        }
+
+        if row.truncation == .middleKeepingPort {
+            // Measured by the field itself, padding included, against the
+            // width its constraint allows, so what is set always fits and
+            // the tail truncation above never gets to cut the port.
+            value.stringValue = SessionHUDAddressFit.fitting(
+                row.value, width: Double(valueWidthConstraint.constant)
+            ) { candidate in
+                value.stringValue = candidate
+                return Double(value.intrinsicContentSize.width)
+            }
         }
     }
 

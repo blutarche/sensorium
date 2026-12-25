@@ -49,6 +49,18 @@ public enum SessionChromeRenderPreview {
         }
     }
 
+    package static func renderDiagnosticsViewport(
+        blocks: [SessionHUDBlock], width: Double, height: Double, offset: Double, scale: Double = 1, to url: URL
+    ) -> Bool {
+        renderToPNG(logicalWidth: width, logicalHeight: height, scale: scale, to: url) { context in
+            SessionChromePainter.drawDiagnostics(
+                blocks: blocks, in: context,
+                bounds: ViewerChromeRect(x: 0, y: 0, width: width, height: height),
+                isFlagged: false, scrollOffset: offset
+            )
+        }
+    }
+
     /// Renders a black window of `windowWidth` x `windowHeight` logical units
     /// with every overlay `state` says is on screen, each placed exactly the
     /// way `WaylandSessionWindow.relayoutChrome()` places it on a real
@@ -87,15 +99,19 @@ public enum SessionChromeRenderPreview {
             if state.isDiagnosticsVisible {
                 let blocks = state.diagnosticsBlocks
                 let isFlagged = state.telemetry?.isAttentionWorthy ?? false
-                let measured = SessionChromePainter.diagnosticsSize(blocks: blocks)
+                let width = min(SessionChromePainter.diagnosticsWidth, max(0, windowWidth - WaylandOverlayLayout.diagnosticsMargin * 2))
+                let measured = SessionChromePainter.diagnosticsSize(blocks: blocks, width: width)
                 let rect = WaylandOverlayLayout.diagnosticsHUD(
                     windowWidth: windowWidth,
+                    windowHeight: windowHeight,
                     contentWidth: measured.width,
                     contentHeight: measured.height,
                     topInset: topInset
                 )
                 drawAt(rect, in: context) { bounds in
-                    SessionChromePainter.drawDiagnostics(blocks: blocks, in: context, bounds: bounds, isFlagged: isFlagged)
+                    SessionChromePainter.drawDiagnostics(
+                        blocks: blocks, in: context, bounds: bounds, isFlagged: isFlagged
+                    )
                 }
             }
             if state.isScrimVisible {
@@ -110,7 +126,8 @@ public enum SessionChromeRenderPreview {
                     windowWidth: windowWidth,
                     windowHeight: windowHeight - barTop,
                     contentWidth: measured.width,
-                    contentHeight: measured.height
+                    contentHeight: measured.height,
+                    leadingKeepClear: state.isDiagnosticsVisible ? SessionHUDClearance.keepClear : 0
                 ).offset(y: barTop)
                 drawAt(rect, in: context) { bounds in
                     SessionChromePainter.drawStatusPanel(status: status, in: context, bounds: bounds)
@@ -152,6 +169,13 @@ public enum SessionChromeRenderPreview {
                     SessionChromePainter.drawNotice(line: line, in: context, bounds: bounds)
                 }
             }
+            if let tooltip = SessionChromePainter.stripTooltipLayout(
+                state: state, hostName: hostName, windowWidth: windowWidth, windowHeight: windowHeight, barTop: barTop
+            ) {
+                drawAt(tooltip.rect, in: context) { bounds in
+                    SessionChromePainter.drawTooltip(text: tooltip.text, in: context, bounds: bounds)
+                }
+            }
             if !menuTitles.isEmpty {
                 drawAt(WaylandOverlayLayout.menuBar(windowWidth: windowWidth), in: context) { bounds in
                     SessionChromePainter.drawMenuBar(titles: menuTitles, openIndex: nil, in: context, bounds: bounds)
@@ -187,6 +211,16 @@ public enum SessionChromeRenderPreview {
         SessionChromePainter.diagnosticsSize(blocks: blocks)
     }
 
+    /// The text the panel draws for `row`'s value on a full-width row, after
+    /// any shortening its truncation asks for.
+    package static func diagnosticsDisplayedValue(_ row: SessionHUDRow) -> String {
+        SessionChromePainter.displayedValue(row, width: SessionChromePainter.diagnosticsContentWidth(), isNarrow: false)
+    }
+
+    package static func diagnosticsReadingsContain(y: Double, panelHeight: Double) -> Bool {
+        SessionChromePainter.diagnosticsReadingsContain(y: y, panelHeight: panelHeight)
+    }
+
     /// Each link's rectangle on a diagnostics panel drawn at its own measured
     /// size, the way `renderOverlay` draws it.
     public static func diagnosticsLinkLayouts(blocks: [SessionHUDBlock]) -> [SessionHUDLinkLayout] {
@@ -198,6 +232,19 @@ public enum SessionChromeRenderPreview {
 
     public static func menuChordLabel(for item: ViewerMenuItem) -> String? {
         SessionChromePainter.menuChordLabel(for: item)
+    }
+
+    package static func stripTooltipTarget(
+        atX x: Double, y: Double, visibility: ShortcutStripVisibility, hostName: String, width: Double
+    ) -> ShortcutStripTooltipTarget? {
+        SessionChromePainter.stripTooltipTarget(atX: x, y: y, visibility: visibility, hostName: hostName, width: width)
+    }
+
+    package static func stripTooltipRect(
+        state: SessionChromeState, hostName: String, windowWidth: Double, windowHeight: Double
+    ) -> ViewerChromeRect? {
+        SessionChromePainter.stripTooltipLayout(state: state, hostName: hostName, windowWidth: windowWidth,
+                                               windowHeight: windowHeight, barTop: 0)?.rect
     }
 
     // MARK: - Measuring and drawing one overlay
@@ -284,6 +331,17 @@ public enum SessionChromeRenderPreview {
         return CairoChromeText.measure(
             text, pointSize: pointSize, mono: mono, maxWidth: maxWidth, ellipsize: ellipsize, on: context
         ).height
+    }
+
+    /// The widest line `CairoChromeText.measure` lays `text` out in when it is
+    /// wrapped at `maxWidth`. A test outside this module compares what a
+    /// no-break character holds together with what a plain one lets go.
+    public static func measureChromeTextLineWidth(_ text: String, pointSize: Double, maxWidth: Double) -> Double {
+        guard let surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1) else { return 0 }
+        defer { cairo_surface_destroy(surface) }
+        guard let context = cairo_create(surface) else { return 0 }
+        defer { cairo_destroy(context) }
+        return CairoChromeText.measure(text, pointSize: pointSize, maxWidth: maxWidth, on: context).width
     }
 
     /// Where the ink of `text`, drawn by `CairoChromeText.draw` with its top

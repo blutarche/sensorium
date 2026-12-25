@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
@@ -158,6 +159,12 @@ public final class HostScreenCaptureMedia: CanvasMediaStreaming {
     public func requestKeyFrame() async {
         pipeline?.requestKeyFrame()
     }
+
+    public func viewerInteracted() {
+        pipeline?.viewerInteracted()
+    }
+
+    public var encodingStreamScale: Double? { pipeline?.encodingStreamScale }
 
     /// The same still-screen refresh the canvas path sends, on a real
     /// display's own pipeline: a screen nobody is at stops changing exactly
@@ -360,3 +367,4 @@ public final class HostScreenCaptureMedia: CanvasMediaStreaming {
         configuration = kept
     }
 }
+#endif

@@ -1,6 +1,6 @@
 # How this repository is verified
 
-Five executables assert and exit non-zero on the first failure, instead of XCTest.
+Six executables assert and exit non-zero on the first failure, instead of XCTest.
 
 ## Runners
 
@@ -17,14 +17,15 @@ The toolchain this project targets is Swift from Command Line Tools without Xcod
 | `SensoriumClientTestRunner` | Viewport, surface events, frame admission, saved host, key pinning, locked-host key routing, and that no unlock request is sent |
 | `SensoriumIntegrationTestRunner` | Authenticated loopback, recovery scenarios, end-to-end input path |
 | `SensoriumUpdateTestRunner` | The macOS update core: manifest, signature, version decision, failure record, staging, swap and handoff, against a local fake of the release page. Signs temporary app bundles ad hoc with `codesign -s -`; makes no network request and launches no app |
+| `SensoriumLinuxUpdateTestRunner` | The Linux viewer's update engine: manifest, signature, version decision, failure record, archive, staging, the `current` switch and rollback, the removal of abandoned work folders, the ready file, **Restart Now**'s handoff and the check schedule, against a local fake of the release page in temporary folders. Runs only the system's `gzip` and `tar`, and shell scripts standing in for a new viewer; makes no network request. Platform-neutral, so it runs on macOS too |
 
-The script builds and runs all five twice, once in `debug` and once in `release`. An optimized build can release an object at its last use, so assertions that depend on a pipeline's lifetime hold it with `withExtendedLifetime`.
+The script builds and runs all six twice, once in `debug` and once in `release`. An optimized build can release an object at its last use, so assertions that depend on a pipeline's lifetime hold it with `withExtendedLifetime`.
 
 The runners never open a window, start `NSApplication`, bind a socket, capture a screen, inject an event, read a stored key, or touch a display. Every such boundary goes through a fake.
 
 ## Pre-publish gate
 
-`Scripts/audit-public-repo.py` runs first, before any runner, as part of `run-unit-tests.sh`. It fails safely if a public-bound repository candidate contains sensitive material, checking tracked files and any nonignored untracked file, and prints only paths and rule categories, never matching content.
+`Scripts/audit-public-repo.py` runs first, before any runner, as part of `run-unit-tests.sh`. It fails safely if a public-bound repository candidate contains sensitive material, checking tracked files and any nonignored untracked file, and prints only paths and rule categories, never matching content. A maintainer can also keep a list of private terms, such as their own machine names and addresses, in `.git/info/private-terms`, one per line. That file is never committed. The audit then also fails on any candidate path or file, binary files included, and on any line an unpushed commit adds, that contains one of them.
 
 ## Other verification scripts
 
@@ -38,7 +39,40 @@ The runners never open a window, start `NSApplication`, bind a socket, capture a
 | `Scripts/test-make-dmg-background.sh` | The disk image backgrounds `Scripts/make-dmg-background.swift` draws for the viewer and the host: a 1x and 2x pair `tiffutil` joins, one window layout for both, identical bytes on every run, two different pictures that draw each machine pixel for pixel the same, a refused unknown role, and a light, clean panel wherever Finder draws an icon and its black label |
 | `Scripts/test-make-dmg-layout.sh` | The Finder window file `Scripts/make-dmg-layout.swift` writes into a scratch disk image: icon positions, window size and chrome, the background picture it points at, and that it names no path or disk of the machine that built it |
 | `Scripts/test-package-linux.sh` | The Fedora package `Scripts/package-linux.sh` builds: its desktop entry, its metainfo, its icons, the libraries it asks for, and that removing it leaves nothing behind. Runs only inside the CI Fedora container, where installing a package is safe |
+| `Scripts/test-sign-linux-update.py` | The Linux update tooling with no network and no real key: the archive check on good and malformed tarballs, the archive maker (when GNU tar is installed), and `Scripts/sign-linux-update.sh` against a stub `gh` and a throwaway key. It checks every refusal, including a tarball whose build provenance does not verify, the exact provenance check, the manifest bytes, and that the signature verifies |
 | `Scripts/test-documentation-status.py` | That README.md and docs/install.md still state the verified local and pending cross-machine boundaries, and do not regress to an earlier, stale claim |
+| `Scripts/test-check-design-tokens.py` | That every opaque colour in `docs/design-system.md` is written once, in `DesignTokens.swift`, and that a palette which types its own hex fails. The fixture is the invented light palette from `bb9d680` |
+| `Scripts/test-check-host-control-labels.py` | That Share host screen and Ask me first are written once, in `HostControlLabels.swift`, that the viewer's refusal reads them from there, and that the refusal at `d605d439` fails the check |
+| `Scripts/test-clean-build-output.py` | `Scripts/clean-build-output.py` against throwaway repositories with a bare remote and agent worktrees: what it removes, every guard that keeps a worktree or a build directory, and that it never follows a symbolic link |
+
+## Cleaning up agent worktrees
+
+Coding agents work in git worktrees under `.claude/worktrees/agent-*`, each on a `worktree-agent-*` branch. A finished agent's worktree stays behind, and its `.build` grows past a gigabyte.
+
+```sh
+python3 Scripts/clean-build-output.py [--apply] [--min-idle MINUTES] [--min-free SIZE] [--quiet]
+```
+
+Run it from anywhere inside the repository. Without `--apply` it only prints what it would do, why it keeps each item, and how much space it would reclaim.
+
+It removes an agent worktree, then its branch, only when all of these hold:
+
+| Guard | Kept when |
+|---|---|
+| Lock | The worktree is locked. A running agent's worktree is |
+| Changes | `git status` shows a modified, staged or untracked file |
+| Commits | Its HEAD is on neither `main` nor any remote-tracking branch |
+| Processes | A process works in it or holds a file open in it |
+| Build lock | A SwiftPM build holds the lock on one of its `.build` directories |
+| Idle | A file in it changed within `--min-idle` minutes, 60 by default. `.build` does not count |
+
+It uses `git worktree remove` and `git branch -d`, so git refuses anything unmerged on its own as well. Worktrees outside `.claude/worktrees` are never touched.
+
+With `--min-free 40G`, and only while the disk has less than that free, it also deletes gitignored `.build` and `DerivedData` directories in unlocked agent worktrees and in the main checkout. Each one is kept while a process works in its checkout or holds a file open in it, while SwiftPM holds its lock, or while a file in it changed within `--min-idle` minutes. The script and the shell that runs it do not count. Any other process working in the main checkout keeps its build output. Work inside an agent worktree does not.
+
+SwiftPM locks a scratch directory for the whole build, with a lock file in the build's temporary directory rather than inside `.build`. The script takes that lock itself while it deletes, so a build that starts meanwhile waits.
+
+A guard it cannot evaluate keeps the item and makes the script exit 1.
 
 ## Stand-in host for latency benchmarks
 
@@ -74,22 +108,49 @@ With `--ab` each run makes two sessions, one with the viewer's normal release-on
 
 The stand-in listens on port 7790 by default and refuses 7777. Interrupting the script stops the stand-in.
 
+### On one machine
+
+```sh
+SensoriumBenchHost motion-bench [--size 1773x997] [--plan scroll:2,still:1.5] [--speed 12] [--interaction] [--repeat 3]
+```
+
+This runs the host media pipeline and the macOS viewer's decoder in one process. No network, no listener, no permission. The synthetic page is encoded at twice `--size`. It scrolls and rests on `--plan`, and every packet is decoded as the viewer would decode it. `--interaction` also tells the pipeline about viewer scroll input while the page scrolls, as a viewer's scrolling would. It prints the encode delay, the frames encoded a second while scrolling, the delay from capture to decoded frame, the delay from the page starting to move to its first decoded frame, and that delay split into capture, encode and decode. It also prints the median key frame and delta size for each decoded size, the key frames and bytes sent, and the size of the last decoded frame after each rest.
+
+The link, the viewer's presentation and the fidelity controller are not in it. Its numbers compare two builds on the same machine. They are not a session's end-to-end delay.
+
 ## Linux
 
-The viewer also runs on Fedora 44 with Wayland. There is no Linux host, so
-only the two portable runners apply there.
+The viewer and host run on Fedora 44 with Wayland.
 
 | Check | What it does |
 |---|---|
 | `SensoriumCoreTestRunner` | The same suite as on macOS. Nothing in it is platform-specific |
 | `SensoriumClientTestRunner` | The portable half of the viewer suite. The Apple-framework tests are skipped by `Entry+Darwin.swift`, which is empty off Darwin |
+| `SensoriumLinuxUpdateTestRunner` | The same suite as on macOS |
+| `SensoriumLinuxHostTestRunner` | The Linux host runtime, capture, encoding, input, indicators, and QUIC |
 | `Scripts/test-linux-gui-reachable.sh` | Every capability `docs/ux-spec.md` names is reachable from the Linux window layer. `Scripts/linux-gui-pending.txt` lists the ones not brought over yet, and the script also fails when a pending capability has landed, so the list stays honest |
-| `Scripts/test-package-linux.sh` | The Fedora package, installed and removed inside the CI container |
+| `Scripts/test-package-linux.sh` | The Fedora package, installed and removed inside the CI container, and the update archive built beside it |
 
-The `linux-build-and-test` job in `.github/workflows/ci.yml` builds the four
-Linux products and runs the two runners and the reachability check in a
-`fedora:44` container. The `linux-package` job builds the RPM in the same
-image and runs the packaging test against it.
+The Linux jobs in `.github/workflows/ci.yml` run the suites and reachability
+check in Fedora 44 and test installation and removal of both RPMs.
+
+### Unattended Linux host and macOS viewer smoke
+
+Run `python3 Scripts/run-linux-host-macos-smoke.py` on a Mac with Docker
+and a local Fedora 44 development image containing the Linux build dependencies.
+The script uses `sensorium-linux-dev:44` by default. Set
+`SENSORIUM_LINUX_SMOKE_IMAGE` to select another local image.
+
+The Linux fixture offers two synthetic monitors over authenticated QUIC.
+The macOS viewer switches monitors, uses VideoToolbox to decode each stream,
+and checks pixels drawn by its Metal renderer into an offscreen texture.
+It verifies that the host disables macOS shortcuts and sends pointer and
+keyboard input on the second monitor. The fixture triggers the indicator's
+Stop callback, checks the held key is released, and the viewer receives the
+host's Stop reason.
+The test runs with the Mac locked. KDE's remote control dialog, capture
+from physical outputs, the lock screen, and permission restore after a
+fresh login are desktop checks.
 
 Two things need a real compositor, so neither runs in CI:
 

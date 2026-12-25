@@ -84,23 +84,25 @@ public enum ViewerSessionFailureCopy {
     }
 
     public static func line(for failure: ViewerSessionFailure, hostLabel: String) -> String {
+        let rawHostLabel = hostLabel
+        let hostLabel = ViewerCopyWrapping.name(hostLabel)
         switch failure {
         case .unreachable:
-            return "Could not reach \(hostLabel). Nothing answered at that address. Check that the "
-                + "other machine is awake, that Sensorium Host is running on it, and that both "
+            return "Could not reach \(hostLabel). Nothing answered at that address. Check that "
+                + "\(hostLabel) is awake, that Sensorium Host is running on it, and that both "
                 + "machines are on the same network. If you connect by a name ending in .local, also turn on "
-                + "\u{201C}Allow connections from this network\u{201D} in Sensorium Host on the other machine."
+                + "\u{201C}\(ViewerCopyWrapping.control("Allow connections from this network"))\u{201D} in "
+                + "Sensorium Host on \(hostLabel)."
         case .unverifiedHost:
             // Security-relevant, and the one failure where trying again is the
             // wrong reflex: pairing again would pin whatever answered.
-            return "Stopped: \(hostLabel) did not prove it is the machine this one paired with. The key it "
-                + "presented is not the key saved at pairing. That is what a host reinstalled or reset "
-                + "on that machine looks like, and also what another machine answering in its place would "
-                + "look like. Check at the machine itself before pairing with it again."
+            return "\(hostLabel) did not prove its identity: its key differs from the saved pairing key. Sensorium Host may have "
+                + "been reset or reinstalled, or a different machine may be answering. Check at the host "
+                + "itself before pairing again."
         case let .canvasRefused(reason):
             return canvasRefusalLine(reason: reason, hostLabel: hostLabel)
         case .canvasIdentityMismatch:
-            return "\(hostLabel) opened a session canvas this machine did not ask for, so nothing was shown. "
+            return "\(hostLabel) opened a private desktop this machine did not ask for, so nothing was shown. "
                 + "The two machines are probably running different versions of Sensorium; update both, then "
                 + "try again."
         case .unexpectedReply:
@@ -118,29 +120,51 @@ public enum ViewerSessionFailureCopy {
             // Same reasoning as `.pairingRefused` above: the session-time
             // host-screen flow already has words for every reason the host
             // can send, in `HostScreenRefusalCopy`, so this reuses them
-            // rather than writing a second set that could drift. They are
-            // read under a headline that names the host, so no label here.
-            return HostScreenRefusalCopy.line(reason: reason)
+            // rather than writing a second set that could drift. The label
+            // is for the lines whose sentence needs the host as its subject.
+            return HostScreenRefusalCopy.line(reason: reason, hostLabel: rawHostLabel)
         case .stoppedByHost:
             // Nothing here failed, and nothing here is being retried, so this
             // says what happened and stops. "Stopped:" is the same opening
             // `.unverifiedHost` uses for an ending only a person can undo.
-            return "Stopped: a person at \(hostLabel) ended this session from that machine."
+            return "Stopped: a person at \(hostLabel) ended this session from that machine. "
+                + "Trying again starts a new session."
         case .hostDisplaysAsleep:
             // Not a failure of anything here, and not a failure of the host
             // app either. macOS draws nothing while a screen sleeps, so there
             // was no picture to send.
             return "Stopped: the screens on \(hostLabel) are asleep, so there was nothing to send. Sensorium "
-                + "asked that machine to wake them and they did not come back. Wake a screen at the machine "
-                + "itself, then try again."
+                + "asked that machine to wake them and they did not come back. Someone there can wake a "
+                + "screen. Trying again then starts a new session."
         case .hostCaptureUnavailable:
-            return "Stopped: \(hostLabel) is no longer giving Sensorium any picture to send. Its Sensorium "
-                + "Host app needs to be quit and opened again at the machine itself before this machine can "
-                + "connect."
+            return "Stopped: \(hostLabel) is no longer giving Sensorium any picture to send. Someone there "
+                + "can quit and reopen Sensorium Host. Trying again then starts a new session."
         case .unknown:
-            return "The session with \(hostLabel) stopped, and Sensorium could not tell why. Try "
-                + "again; if it keeps failing, quit and reopen Sensorium on both machines."
+            return "The session with \(hostLabel) stopped, and Sensorium could not tell why. Trying again "
+                + "starts a new session. If it keeps failing, quit and reopen Sensorium on both machines."
         }
+    }
+
+    /// What to check when a machine cannot be reached, without a final stop so
+    /// the panel can end it in whichever way suits the state it is showing.
+    public static func reachabilityChecklist(hostLabel: String) -> String {
+        let host = ViewerCopyWrapping.name(hostLabel)
+        return "Check that \(host) is awake, and that both machines are on the same network or have "
+            + "Tailscale connected"
+    }
+
+    /// One failed attempt as a connecting or reconnecting panel says it. An
+    /// unreachable machine gets the failure and the checklist the panel shows
+    /// when it stops retrying; the terminal's own line goes on to name the
+    /// address and the host app, which a panel with the person's own saved
+    /// machine in it has no need to repeat. Every other failure reads as it
+    /// does everywhere else.
+    public static func panelLine(for failure: ViewerSessionFailure, hostLabel: String) -> String {
+        guard case .unreachable = failure else {
+            return line(for: failure, hostLabel: hostLabel)
+        }
+        let host = ViewerCopyWrapping.name(hostLabel)
+        return "Could not reach \(host). \(reachabilityChecklist(hostLabel: hostLabel))."
     }
 
     /// What the redial loop reports, in words. The driver hands over values,
@@ -163,7 +187,7 @@ public enum ViewerSessionFailureCopy {
     public static func rowLine(for failure: ViewerSessionFailure, hostLabel: String) -> String {
         switch failure {
         case .unreachable:
-            return "no answer"
+            return "could not reach it"
         case .unverifiedHost:
             return "answered with a key other than the one saved at pairing; check it at the machine "
                 + "before pairing again"
@@ -195,13 +219,13 @@ public enum ViewerSessionFailureCopy {
     private static func canvasRefusalRowLine(reason: String) -> String {
         switch reason {
         case CanvasRefusalReason.creationInProgress:
-            return "busy opening a canvas for another connection; try again in a moment"
+            return "busy opening a private desktop for another connection; try again in a moment"
         case CanvasRefusalReason.canvasUnavailable:
-            return "could not open a session canvas; quit and reopen Sensorium Host there"
+            return "could not open a private desktop; quit and reopen Sensorium Host there"
         case CanvasRefusalReason.canvasNotOffered:
-            return "does not offer a virtual display"
+            return "does not offer a private desktop"
         default:
-            return "refused: \u{201C}\(reason)\u{201D}"
+            return "refused: \(ViewerCopyWrapping.quoted(reason))"
         }
     }
 
@@ -210,7 +234,7 @@ public enum ViewerSessionFailureCopy {
     /// with `hostLabel` itself -- a proper noun, never lowercased.
     private static func rowFragment(fromHeadline headline: String, hostLabel: String) -> String {
         let trimmed = stripTrailingPeriod(headline)
-        guard !trimmed.hasPrefix(hostLabel), let first = trimmed.first else { return trimmed }
+        guard !trimmed.hasPrefix(ViewerCopyWrapping.name(hostLabel)), let first = trimmed.first else { return trimmed }
         return first.lowercased() + trimmed.dropFirst()
     }
 
@@ -224,21 +248,21 @@ public enum ViewerSessionFailureCopy {
     private static func canvasRefusalLine(reason: String, hostLabel: String) -> String {
         switch reason {
         case CanvasRefusalReason.creationInProgress:
-            return "\(hostLabel) is already opening a session canvas for another connection, so it "
+            return "\(hostLabel) is already opening a private desktop for another connection, so it "
                 + "could not open one for this machine. Wait a moment, then try again."
         case CanvasRefusalReason.canvasUnavailable:
             // Nothing here can be tried again: the host asked macOS for a
             // canvas under every identity it has and was refused each time, so
             // the only thing that changes the answer happens at that machine.
-            return "Stopped: \(hostLabel) could not open a session canvas. Its Sensorium Host app needs "
+            return "Stopped: \(hostLabel) could not open a private desktop. Its Sensorium Host app needs "
                 + "to be quit and opened again at the machine itself before this machine can connect."
         case CanvasRefusalReason.canvasNotOffered:
-            return "\(hostLabel) does not offer a virtual display. A person at that machine can turn on "
-                + "\u{201C}Offer a private desktop\u{201D} in Sensorium Host, or choose one of its screens "
-                + "from \(HostScreenRefusalCopy.screenControlName)."
+            return "\(hostLabel) does not offer a private desktop. A person at that machine can turn on "
+                + "\u{201C}\(ViewerCopyWrapping.control("Offer a private desktop"))\u{201D} in Sensorium Host, "
+                + "or choose one of its screens from \(ViewerCopyWrapping.control(HostScreenRefusalCopy.screenControlName))."
         default:
-            return "\(hostLabel) would not open a session canvas. It gave a reason this version of "
-                + "Sensorium does not know: \u{201C}\(reason)\u{201D}. Try again, and if it keeps "
+            return "\(hostLabel) would not open a private desktop. It gave a reason this version of "
+                + "Sensorium does not know: \(ViewerCopyWrapping.quoted(reason)). Try again, and if it keeps "
                 + "failing, update Sensorium on both machines."
         }
     }

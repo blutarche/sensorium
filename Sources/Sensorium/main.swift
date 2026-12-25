@@ -293,8 +293,10 @@ struct Sensorium {
 }
 #else
 import Foundation
+import FoundationNetworking
 import SensoriumClient
 import SensoriumCore
+import SensoriumLinuxUpdate
 
 /// The QUIC stack a Linux viewer dials with. There is one: this platform has
 /// no local-verification transport, so `--transport tcp-local-verification`
@@ -313,7 +315,20 @@ struct OpenSSLViewerTransportFactory: ViewerTransportFactory {
 @main
 @MainActor
 struct Sensorium {
+    /// Nil in a build with no release version.
+    private static var updater: LinuxViewerUpdater?
+
     static func main() async {
+        // The self-test a staged update is run with, answered before
+        // anything else: it reads the saved machines and this machine's key
+        // without changing them, and needs no display.
+        guard case let .viewer(arguments, replacing) = ViewerLaunchRoute.route(Array(CommandLine.arguments.dropFirst())) else {
+            let directory = LinuxViewerLocations.applicationSupportDirectory(
+                environment: ProcessInfo.processInfo.environment,
+                homeDirectory: FileManager.default.homeDirectoryForCurrentUser
+            )
+            exit(ViewerUpdateSelfTest.run(applicationSupportDirectory: directory, versionLine: "Sensorium \(ViewerRelease.version)"))
+        }
         // Before this actor has ever suspended, and before any window: the
         // event loop can only take over the process's main queue while the
         // queue is still bound to the thread it started on -- see
@@ -332,15 +347,42 @@ struct Sensorium {
         ) {
             let launch = GtkYourMachinesWindow(store: savedHosts)
             launch.loadTailnet = {
-                await TailnetDevicePickerLoader(
-                    provider: LocalTailscaleStatusProvider(),
-                    // Tailscale is a daemon here, with no application to
-                    // open and no download this app can point at.
-                    installHint: TailnetDevicePickerFetchError.linuxInstallHint
-                ).load()
+                await TailnetDevicePickerLoader(provider: LocalTailscaleStatusProvider()).load()
             }
             let prompts = GtkViewerPrompts(launchWindow: launch)
             let registry = LinuxViewerWindowRegistry(environment: environment)
+            let updater = LinuxViewerUpdater.make(
+                releaseVersion: ViewerRelease.version,
+                dataRoot: environment.applicationSupportDirectory(),
+                replacing: replacing,
+                transport: URLSessionLinuxUpdateTransport(),
+                launcherFolders: LinuxViewerLocations.launcherFolders(
+                    environment: ProcessInfo.processInfo.environment,
+                    homeDirectory: FileManager.default.homeDirectoryForCurrentUser
+                ),
+                onTerminate: { quit.fire() }
+            )
+            Self.updater = updater
+            if let updater {
+                // Before the first window, as section 11.4 of the update
+                // design requires.
+                updater.rollBackUnconfirmedSwitch()
+                launch.setUpdateLine(updater.line)
+                updater.onLineChange = { launch.setUpdateLine($0) }
+                launch.onDidShow = { updater.windowDidShow() }
+                launch.onRestartNow = { Task { await updater.restartNow() } }
+                launch.checksForUpdatesAutomatically = updater.checksAutomatically
+                // Your Machines is where the answer is shown.
+                launch.onCheckForUpdates = {
+                    launch.show()
+                    Task { await updater.checkForUpdates() }
+                }
+                launch.onSetChecksAutomatically = { on in
+                    updater.setChecksAutomatically(on)
+                    launch.checksForUpdatesAutomatically = on
+                }
+                registry.checksForUpdatesAutomatically = { updater.checksAutomatically }
+            }
             let hide = {
                 launch.minimize()
                 registry.minimizeSessionWindows()
@@ -354,18 +396,27 @@ struct Sensorium {
                     launch.showList()
                     launch.show()
                 case .hide: hide()
+                case .checkForUpdates: launch.onCheckForUpdates?()
+                case .toggleAutomaticUpdates:
+                    if let updater { launch.onSetChecksAutomatically?(!updater.checksAutomatically) }
                 default: break
                 }
             }
             // What this machine cannot do, said once, before any machine has
             // been reached. None of it stops pairing or a session: each
             // notice is a sentence and a button that takes it away.
-            for notice in ViewerFirstRunNotices.notices(
-                arguments: Array(CommandLine.arguments.dropFirst()),
-                capabilities: LinuxDecoderCapabilityProbe()
-            ) {
-                Task { @MainActor in await prompts.showNotice(notice) }
+            let noticeStore = ViewerFirstRunNoticeStore(
+                url: environment.applicationSupportDirectory().appendingPathComponent("first-run-notices.json")
+            )
+            Task { @MainActor in
+                await ViewerFirstRunNotices.showNotices(
+                    arguments: Array(CommandLine.arguments.dropFirst()),
+                    capabilities: LinuxDecoderCapabilityProbe(), acknowledgements: noticeStore
+                ) { notice in
+                    await prompts.showNotice(notice)
+                }
             }
+            updater?.start()
             return ViewerGUI(
                 launch: launch,
                 prompts: prompts,
@@ -379,7 +430,8 @@ struct Sensorium {
                 windowRegistry: registry
             )
         }
-        await viewer.run(arguments: Array(CommandLine.arguments.dropFirst()))
+        viewer.onSessionRunChange = { Self.updater?.sessionRunChanged($0) }
+        await viewer.run(arguments: arguments)
     }
 }
 

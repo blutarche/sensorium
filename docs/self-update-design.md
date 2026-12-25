@@ -21,17 +21,18 @@ The app has to run from Applications, or from another folder this user can write
 
 The viewer checks for an update when it opens, then every six hours while it runs. A found update downloads in the background.
 
-When it is ready, *Your Machines* shows one line: *Sensorium `<version>` is ready.* with **Restart Now**. **Restart Now** is offered only while no session window is open. Otherwise the update installs the next time the viewer quits.
+When it is ready, *Your Machines* shows one line: *Sensorium `<version>` is ready.* with **Restart Now**. **Restart Now** is offered only while no session window is open. Otherwise the line adds *It installs the next time Sensorium quits.*, and the update installs then.
 
 ### 1.3 Host updates
 
 The host checks on the same schedule. It installs on its own when it is idle: no session live, no pairing in progress. It stops listening, starts the new version beside itself, and quits only once the new version is serving with the same identity, paired machines and address. If the new version does not come up that way, the old one takes its place back and keeps serving. A viewer that tries to connect during those seconds is refused and connects on a later try.
 
-The host window shows one line at the bottom, under **Open at login**:
+The host window shows one line under **Install updates automatically**:
 
 | State | Line |
 | --- | --- |
-| Current | *Sensorium Host `<version>`, up to date* |
+| Not checked yet this launch | No line. |
+| Current, after a check this launch | *Sensorium Host `<version>` is up to date.* |
 | Waiting | *Sensorium Host `<new version>` will install when no machine is connected* |
 | Failed | *Sensorium Host could not update: `<reason>`. It keeps running `<version>`.* |
 | Not updatable | *Move Sensorium Host to Applications and open it again to receive updates.* |
@@ -217,7 +218,7 @@ Key rotation is out of scope for this version.
 
 Its "Stored on disk" table gains a row for both apps: `~/Library/Application Support/Sensorium/host-update-state.json` for the host and `viewer-update-state.json` for the viewer, owner-only, each holding the highest version seen, the time of the last check, and each version that failed to install, with its zip's SHA-256 and how many times it was tried. A download and its staging folder live in the system's temporary items folder and are deleted once the update installs or fails.
 
-`docs/macos-permissions.md` says a rebuild drops a grant. That holds for an ad hoc signed build only. It gains that a build signed with the same certificate keeps its grants, an update included. The periodic expiry macOS has applied since Sequoia is separate from updates, and stays as written.
+`docs/macos-permissions.md` says a rebuild drops a grant. That holds for an ad hoc signed build only. It gains that a build signed with the same certificate keeps its grants, an update included. System capture-consent prompts are separate from signing continuity; an update must not promise to suppress them.
 
 `CLAUDE.md` forbids cloud APIs and a backend. It gains one sentence allowing exactly this: fetching the signed update manifest from the project's GitHub releases, and the release files it names.
 
@@ -267,9 +268,8 @@ Still to test:
 
 ## 8. Out of scope
 
-- The Linux viewer's own update. It updates through its package.
 - A machine whose user cannot write to Applications. The app shows the *Not updatable* line.
-- An Intel Mac as the host. The host is built for Apple silicon only, as before.
+- An Intel machine as the host. The host is built for Apple silicon only, as before.
 - Delta updates, beta channels, and key rotation.
 
 ---
@@ -291,3 +291,117 @@ Still to test:
 3. The version refusal message from section 1.4, in both viewers and the host.
 4. The viewer's use of the update core.
 5. The host's use of it, with the idle rule, then the live tests in section 7.
+
+---
+
+## 11. The Linux viewer
+
+The Linux viewer updates itself the way the macOS apps do: it checks a signed manifest, downloads the named file, tests it, and switches to it. It needs no password and never runs a package manager.
+
+### 11.1 What the person sees
+
+The same update line as the macOS viewer, in Your Machines: *Checking*, *Up to date*, *Downloading*, *Restart Now*, *Failed*. Automatic updates are on by default. A viewer that cannot write to its own folder shows *Not updatable*.
+
+### 11.2 Release
+
+A Linux release adds three files beside the macOS ones:
+
+| File | What it is |
+| --- | --- |
+| `Sensorium-<version>-linux-x86_64.tar.gz` | The viewer binary, built by the same CI job as the Fedora package |
+| `sensorium-update-linux-x86_64.json` | Signed manifest: `format` 1, `version`, `file`, `size`, `sha256` |
+| `sensorium-update-linux-x86_64.json.sig` | Ed25519 signature on the manifest's exact bytes, by the macOS update key |
+
+The update key lives only on the maintainer's machine, so CI cannot sign. CI records the tarball's build provenance before it attaches the tarball. A last local step signs after that: it downloads the tarball, verifies the provenance, hashes it, writes and signs the manifest, and uploads both. Until it runs, Linux viewers find no manifest and report *Up to date*. Once a release carries the signature, CI never replaces its files.
+
+### 11.3 Where it installs
+
+Everything lives in the person's own data folder, owner-only:
+
+- `versions/<version>/Sensorium`: one directory per installed version.
+- `current`: a symbolic link to the running version's directory. Switching versions is one `rename(2)` of this link, so there is never a moment with no viewer.
+- A pending marker, written before the switch and removed when the new version confirms it started.
+
+A viewer installed by the package lives under `/usr`. Its first update installs the new version into the data folder and writes a launcher entry and icons under the person's own applications and icons folders, which take precedence over the package's. Later updates only switch `current`. The package stays installed and untouched, and the status line names the version that is running.
+
+### 11.4 Install and rollback
+
+1. Download, then compare the size and SHA-256 with the signed manifest, as in section 3.2.
+2. Extract into a fresh private directory. Accept exactly one regular file named `Sensorium`: no links, devices, duplicate entries or paths that leave the directory. Bound the entry count and the extracted size.
+3. Run the new binary with `--update-self-test`. It must exit 0 within 10 seconds and print its own version, which must equal the manifest's.
+4. Write the pending marker, then switch `current`.
+5. **Restart Now** starts the new binary with `--replacing <pid> <ready file>`. The new viewer writes the ready file once its window is up. The old viewer exits when it sees the file, and switches `current` back if the file does not appear within 60 seconds.
+6. At the next launch, a pending marker with no ready file means the new version never confirmed: the launcher switches back before showing a window.
+
+The two previous versions are kept. Older ones are removed after a confirmed switch.
+
+### 11.5 Trust
+
+The Ed25519 signature on the manifest, then the SHA-256 of the file, are the only proofs the viewer checks, because the Linux binary carries no code signature to compare. The self-test and the version check catch a wrong file, not a hostile one. A failed check never installs.
+
+The signature vouches for the tarball CI built. Anyone who can write to the release's files could replace the tarball between CI's upload and the signing step. So before it hashes anything, the signing step verifies the tarball's build provenance with `gh attestation verify`. The provenance must name the tarball's exact bytes, this repository, the `release-linux` workflow and the release's tag. If it does not, nothing is signed.
+
+### 11.6 Not in this version
+
+Updating other architectures than x86_64, updating through a system package manager, and key rotation.
+
+
+## 12. The Linux host
+
+The Linux host updates itself with the engine section 11 describes, with the host's own files and the host's rules from sections 3.4 and 3.5.
+
+### 12.1 What the person sees
+
+The host checks when it starts, then every six hours while it runs. It installs on its own once no machine is connected and no pairing is in progress. It has no **Restart Now**, no **Install updates automatically** checkbox and no **Check for Updates…**.
+
+The host window shows one line under the switches, in the macOS host's words:
+
+| State | Line |
+| --- | --- |
+| Not checked yet this launch | No line. |
+| Current, after a check this launch | *Sensorium Host `<version>` is up to date.* |
+| Waiting | *Sensorium Host `<new version>` will install when no machine is connected.* |
+| Failed | *Sensorium Host could not update: `<reason>`. It keeps running `<version>`.* |
+| Not updatable | *Sensorium Host cannot update itself because it cannot write to its own folder.* |
+
+The waiting line shows while a session runs, too. A build with no release version, such as one built from source, has no updater and no line.
+
+### 12.2 Release
+
+A Linux release adds three more files beside the viewer's:
+
+| File | What it is |
+| --- | --- |
+| `Sensorium-Host-<version>-linux-x86_64.tar.gz` | One regular file, `sensorium-host`, the binary the host package installs |
+| `sensorium-host-update-linux-x86_64.json` | Signed manifest, in the viewer's format |
+| `sensorium-host-update-linux-x86_64.json.sig` | Ed25519 signature on the manifest's exact bytes, by the same key |
+
+CI takes the binary out of the host package, packs it, and runs the packed binary's self-test in an empty data folder before it attaches anything. It records both tarballs' build provenance. The signing step checks and signs both manifests in one run, and uploads nothing until both are signed. The manifest's name is part of what is signed, so neither app can install the other's archive.
+
+### 12.3 Where it installs
+
+The host installs into its own data folder, `$XDG_DATA_HOME/sensorium-host`, beside the records it keeps there:
+
+- `versions/<version>/sensorium-host`, with `current` and the pending marker as in section 11.3.
+- The engine removes only what it made: versions it pruned, and its own staging and handoff folders, which carry a name and a UUID. It never moves or changes the paired machines, identities, arming record, session log or portal token.
+
+A host installed by the package lives under `/usr`. Its first update writes the launcher entry `$XDG_DATA_HOME/applications/com.sensorium.host.desktop`, which starts `current/sensorium-host`. If Open at login is on, it rewrites the autostart entry to start that binary with `--background`. If Open at login is off, it writes no autostart entry. Turning Open at login on later points it at the installed version, or at the packaged binary before the first update.
+
+### 12.4 Install and rollback
+
+1. Download, check and stage as in section 11.4, steps 1 to 3. The self-test reads the host's identities and paired machines, writes nothing, and fails on a record it cannot read.
+2. Wait until the host is idle, as in section 3.5. Look again right before stopping.
+3. Note how the host serves: its TLS certificate, its device key, a digest of its paired machines, the address and port it listens on, and whether screen sharing is allowed.
+4. Stop listening, and close the portal session.
+5. Write the pending marker, switch `current`, and start the new binary with `--replacing <pid> <ready file>` as a child of this one. It stays in the same app scope, which is what the desktop knows the app by.
+6. The new host takes over the application name. It skips lock at launch, restores the screen sharing grant from the saved token, and starts listening. Once it listens, it writes the ready file with every value from step 3, read from its own running state, and confirms the switch.
+7. The old host accepts the ready file only if it names the process it started, the new version, and the same values. Screen sharing may be gained but not lost. It then quits.
+8. Otherwise, or if no ready file arrives within 60 seconds, the old host switches `current` back, stops the new process, listens again, restores the grant without a dialog, and asks for the application name back.
+
+The old host can still refuse the report after the new host confirms. So the new host writes the launcher entry, points Open at login at itself and checks for updates only once the host it replaced has exited.
+
+**The portal session.** The old host closes its portal session before it starts the new host, so only one host holds the grant at a time. The portal hands back a new token on each restore and retires the old one. The host saves it at once, and reads the token from disk each time it opens a session. A new host that restores the grant saves the newest token, and an old host that serves again restores from that. A new host killed during its restore, or a restore that hands back no token, leaves the old host to ask for the grant again with the desktop's dialog.
+
+### 12.5 Not in this version
+
+The same as section 11.6. A packaged binary newer than the installed version is not preferred over it: the host runs what `current` names until its next update.

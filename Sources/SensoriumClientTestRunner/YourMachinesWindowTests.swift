@@ -158,14 +158,29 @@ func testYourMachinesWindowTests() async {
 
     do {
         // The launch window is the list. With nothing paired it says
-        // so in one sentence and offers the one thing to do; with
-        // machines saved it draws a row each and no eyebrow above them.
+        // what is empty, then what to do, and offers the one thing to do;
+        // with machines saved it draws a row each and no eyebrow above them.
         let empty = YourMachinesWindowController(store: InMemorySavedHostStore())
-        expect(hasLabel("Your Machines", in: content(of: empty)), "the window's heading names the window")
+        expect(hasLabel("Your machines", in: content(of: empty)), "the window's heading names the window")
         expect(
-            hasLabel("No machine is paired with this one yet.", in: content(of: empty)),
-            "the empty state says what is empty"
+            hasLabel(YourMachinesWindowModel.emptyHeading, in: content(of: empty)),
+            "the empty state names what is empty in a heading of its own"
         )
+        expect(
+            hasLabel(YourMachinesWindowModel.emptySentence, in: content(of: empty)),
+            "and the line under it says what to do about it"
+        )
+        let pickerEmpty = YourMachinesWindowController(store: InMemorySavedHostStore())
+        pickerEmpty.apply(deviceList: .noOtherDevices)
+        if let heading = label(containing: YourMachinesWindowModel.emptyHeading, in: content(of: empty)),
+           let pickerHeading = label(containing: "Nothing else is on your tailnet yet.", in: content(of: pickerEmpty)) {
+            expect(
+                heading.font == pickerHeading.font && heading.textColor == pickerHeading.textColor,
+                "the empty list's heading is drawn in the same style as the picker's"
+            )
+        } else {
+            expect(false, "both empty states have a heading to compare")
+        }
         expect(
             button(titled: "Add a Machine", in: content(of: empty)) != nil,
             "and offers the only thing that changes it"
@@ -179,12 +194,13 @@ func testYourMachinesWindowTests() async {
         expect(hasLabel("Loft", in: content(of: listed)), "each saved machine gets a row named after it")
         expect(hasLabel("Studio", in: content(of: listed)), "including the second one")
         expect(
-            hasLabel("mini.tail1234.ts.net", in: content(of: listed)),
-            "the line under each name is where that machine is"
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}status unknown", in: content(of: listed)),
+            "the line under each name is where that machine is, and says when that is not known"
         )
         expect(
-            !hasLabel("No machine is paired with this one yet.", in: content(of: listed)),
-            "the empty sentence is gone once there is a list"
+            !hasLabel(YourMachinesWindowModel.emptySentence, in: content(of: listed))
+                && !hasLabel(YourMachinesWindowModel.emptyHeading, in: content(of: listed)),
+            "the empty heading and sentence are gone once there is a list"
         )
         expect(
             label(containing: "Loft", in: content(of: listed))?.lineBreakMode == .byTruncatingTail,
@@ -214,13 +230,13 @@ func testYourMachinesWindowTests() async {
 
         controller.connectStarted(hostPublicKey: mini.hostPublicKey)
         expect(
-            hasLabel("mini.tail1234.ts.net \u{2014} connecting\u{2026}", in: content(of: controller)),
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}connecting\u{2026}", in: content(of: controller)),
             "the row keeps its address and says it is connecting"
         )
         controller.attemptFailed(reason: "no answer")
         expect(
-            hasLabel("mini.tail1234.ts.net \u{2014} no answer", in: content(of: controller)),
-            "a failed attempt is reported on the row itself, address kept and reason appended"
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}no answer, trying\u{00A0}again\u{2026}", in: content(of: controller)),
+            "a failed attempt is reported on the row itself, address kept, reason appended and a retry named"
         )
 
         guard let cancel = button(titled: "Cancel", in: content(of: controller)) else {
@@ -233,7 +249,7 @@ func testYourMachinesWindowTests() async {
         // instant, so the row says what it is doing rather than going quiet
         // and twitching again seconds later.
         expect(
-            hasLabel("mini.tail1234.ts.net \u{2014} stopping\u{2026}", in: content(of: controller)),
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}stopping\u{2026}", in: content(of: controller)),
             "and keeps its address and says so until that attempt has actually ended"
         )
         expect(
@@ -242,7 +258,7 @@ func testYourMachinesWindowTests() async {
         )
         controller.stoppedConnecting(hostPublicKey: mini.hostPublicKey)
         expect(
-            hasLabel("mini.tail1234.ts.net", in: content(of: controller)),
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}status unknown", in: content(of: controller)),
             "after which the row goes back to saying where that machine is"
         )
 
@@ -286,8 +302,12 @@ func testYourMachinesWindowTests() async {
         chooseRename(mini.hostPublicKey, in: controller)
         let field = storedValue("renameField", of: controller, as: NSTextField.self)
         expect(
-            hasLabel(YourMachinesWindowModel.renameHeading, in: content(of: controller)),
-            "choosing Rename\u{2026} opens the rename step in this window"
+            hasLabel("Rename Loft", in: content(of: controller)),
+            "choosing Rename\u{2026} opens the rename step in this window, headed with the machine it renames"
+        )
+        expect(
+            !hasLabel("Rename this machine", in: content(of: controller)),
+            "the heading names the remote machine, so it no longer says this machine, which the hint beneath uses for the local one"
         )
         expect(field.stringValue == "Loft", "the field starts with the name shown now, got \(field.stringValue)")
 
@@ -300,9 +320,13 @@ func testYourMachinesWindowTests() async {
         expect(store.load(hostPublicKey: mini.hostPublicKey)?.displayName == "Attic", "Rename stores the trimmed name")
         expect(store.load(hostPublicKey: studio.hostPublicKey)?.displayName == "Studio", "and no other machine changes")
         expect(hasLabel("Attic", in: content(of: controller)), "the row shows the new name")
-        expect(!hasLabel(YourMachinesWindowModel.renameHeading, in: content(of: controller)), "and the list is back")
+        expect(!hasLabel("Rename Loft", in: content(of: controller)), "and the list is back")
 
         chooseRename(mini.hostPublicKey, in: controller)
+        expect(
+            hasLabel("Rename Attic", in: content(of: controller)),
+            "the next rename is headed with the name the row shows now"
+        )
         field.stringValue = "Different"
         guard let cancel = button(titled: "Cancel", in: content(of: controller)) else {
             print("FAIL: the rename step offers no Cancel button")
@@ -324,7 +348,7 @@ func testYourMachinesWindowTests() async {
             "Escape is taken by the rename field"
         )
         expect(store.load(hostPublicKey: mini.hostPublicKey)?.displayName == "Attic", "and cancels")
-        expect(!hasLabel(YourMachinesWindowModel.renameHeading, in: content(of: controller)), "back on the list")
+        expect(!hasLabel("Rename Attic", in: content(of: controller)), "back on the list")
 
         chooseRename(mini.hostPublicKey, in: controller)
         field.stringValue = "   "
@@ -380,7 +404,7 @@ func testYourMachinesWindowTests() async {
                 tailnetIPv4: "100.64.1.7", tailnetIPv6: nil, isOnline: true, isThisMachine: false
             ))
         ]))
-        expect(hasLabel("Add a Machine", in: content(of: controller)), "the add step names itself in a heading")
+        expect(hasLabel("Add a machine", in: content(of: controller)), "the add step names itself in a heading")
         expect(
             hasLabel(
                 "Every other machine on your tailnet appears here, whether or not Sensorium Host is running on it.",
@@ -393,23 +417,23 @@ func testYourMachinesWindowTests() async {
             "typing an address by hand is one click away, and never the first thing shown"
         )
         expect(button(titled: "Look Again", in: content(of: controller)) != nil, "a device list can be re-checked")
-        expect(!hasLabel("Your Machines", in: content(of: controller)), "the list is replaced, not stacked beside")
+        expect(!hasLabel("Your machines", in: content(of: controller)), "the list is replaced, not stacked beside")
 
         guard let back = button(titled: "Back", in: content(of: controller)) else {
             print("FAIL: the add step offers no way back to Your machines")
             Foundation.exit(1)
         }
         tap(back)
-        expect(hasLabel("Your Machines", in: content(of: controller)), "Back returns to the list")
+        expect(hasLabel("Your machines", in: content(of: controller)), "Back returns to the list")
 
         controller.showCodeStep(for: ViewerPairingDevice(address: "studio.tail1234.ts.net", name: "Studio"))
         expect(
-            hasLabel("Type the Code Shown on Studio", in: content(of: controller)),
+            hasLabel("Type the code shown on Studio.", in: content(of: controller)),
             "the code step names the machine the code is on"
         )
         expect(
             hasLabel(
-                "Shown by Sensorium Host on that machine under Show pairing code.",
+                "The six digits Sensorium Host shows on that machine.",
                 in: content(of: controller)
             ),
             "the code field's hint says where that code comes from"
@@ -417,6 +441,28 @@ func testYourMachinesWindowTests() async {
         expect(
             hasLabel("Name (optional)", in: content(of: controller)),
             "the optional name field is labelled as a sentence, not an uppercase eyebrow"
+        )
+        expect(
+            storedValue("nameField", of: controller, as: NSTextField.self).placeholderAttributedString?.string
+                == "Uses its address",
+            "an empty name field says what it will use, instead of a sample that reads as a name already typed"
+        )
+        expect(
+            hasLabel("Pairing code", in: content(of: controller)),
+            "the code field is labelled too, so it names itself once a typed digit has hidden its placeholder"
+        )
+        controller.showCodeStep(for: nil)
+        expect(
+            hasLabel("Pairing code", in: content(of: controller)),
+            "and so is the one under an address typed by hand"
+        )
+        expect(
+            hasLabel("Type the machine\u{2019}s address and code.", in: content(of: controller)),
+            "with the address field on the step, the heading asks for the address too, since no machine was picked"
+        )
+        expect(
+            !hasLabel("Type the code shown on that machine", in: content(of: controller)),
+            "and never points at a machine nothing has named"
         )
         expect(button(titled: "Pair", in: content(of: controller)) != nil, "and the step's own button commits it")
 
@@ -468,11 +514,47 @@ func testYourMachinesWindowTests() async {
         controller.showCodeStep(for: nil)
         expect(addressField.superview != nil, "typing an address by hand asks for one")
         expect(
-            hasLabel("The address of the machine you want to add", in: content(of: controller)),
+            hasLabel("Address", in: content(of: controller)),
             "and labels it as a sentence"
         )
 
         print("PASS: only the hand-typed path asks for an address, above the code")
+    }
+
+    do {
+        // A machine's name is held whole wherever a sentence says it: the
+        // code step's heading, the line shown while the other machine is
+        // asked, and the failure under the code.
+        let held = "west\u{2011}annex\u{00A0}studio"
+        let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+        controller.pair = { _, _ in .failed(.refused(reason: "invalid-code")) }
+        controller.showCodeStep(for: ViewerPairingDevice(address: "studio.tail1234.ts.net", name: "west-annex studio"))
+        expect(
+            hasLabel("Type the code shown on \(held).", in: content(of: controller)),
+            "the code step's heading holds the machine's name whole, never at its hyphen or space"
+        )
+
+        let codeField = storedValue("codeField", of: controller, as: NSTextField.self)
+        codeField.stringValue = "418297"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: nil))
+        triggerSubmit(controller)
+        let headline = storedValue("messageHeadline", of: controller, as: NSTextField.self)
+        let detail = storedValue("messageDetail", of: controller, as: NSTextField.self)
+        expect(
+            headline.stringValue == "Asking \(held) to accept this machine\u{2026}",
+            "the line shown while the machine is asked holds its name whole, got \(headline.stringValue)"
+        )
+        expect(
+            detail.stringValue.contains("the code on \(held)\u{2019}s screen"),
+            "and so does the line telling the person to leave the code up, got \(detail.stringValue)"
+        )
+        await pumpUntil { storedValue("isPairing", of: controller, as: Bool.self) == false }
+        expect(
+            detail.stringValue == "Check the six digits on \(held), then choose Pair.",
+            "a refused code names the machine whole as well, got \(detail.stringValue)"
+        )
+
+        print("PASS: the code step holds a machine's name whole in its heading and its pairing lines")
     }
 
     do {
@@ -603,7 +685,7 @@ func testYourMachinesWindowTests() async {
             store.loadAll().map(\.displayName) == ["Studio"],
             "the newly paired machine is saved, got \(store.loadAll().map(\.displayName))"
         )
-        expect(hasLabel("Your Machines", in: content(of: controller)), "and the window is back on the list")
+        expect(hasLabel("Your machines", in: content(of: controller)), "and the window is back on the list")
         expect(connected == ["Studio"], "which then connects to it without a second click, got \(connected)")
 
         print("PASS: pairing saves the machine, returns to the list, and connects to it")
@@ -648,6 +730,7 @@ func testYourMachinesWindowTests() async {
         // host's setup window is verified with.
         let fakeAppURL = URL(fileURLWithPath: "/Applications/Tailscale.app")
         let unreachableReason = TailnetDevicePickerFetchError.tailscaledUnreachable.reason
+        let subtext = "Every other machine on your tailnet appears here, whether or not Sensorium Host is running on it."
 
         let notInstalled = YourMachinesWindowController(
             store: InMemorySavedHostStore(), tailscaleAppURLLookup: { nil }, onOpenTailscaleApp: { _ in }
@@ -656,6 +739,46 @@ func testYourMachinesWindowTests() async {
         expect(
             button(titled: "Open Tailscale", in: content(of: notInstalled)) == nil,
             "with Tailscale not installed, offering to open it would only lead nowhere, so the button is absent"
+        )
+        expect(
+            button(titled: "Download Tailscale", in: content(of: notInstalled)) == nil,
+            "a Tailscale that is not running is not a Tailscale that needs downloading"
+        )
+        expect(
+            !hasLabel(subtext, in: content(of: notInstalled)),
+            "an error state does not repeat the sentence about what the list will show"
+        )
+
+        var downloadedURL: URL?
+        let missing = YourMachinesWindowController(
+            store: InMemorySavedHostStore(), tailscaleAppURLLookup: { nil }, onOpenTailscaleApp: { downloadedURL = $0 }
+        )
+        missing.apply(deviceList: .unreachable(reason: TailnetDevicePickerFetchError.tailscaleNotInstalled.reason))
+        guard let download = button(titled: "Download Tailscale", in: content(of: missing)) else {
+            print("FAIL: with no Tailscale on this machine the add step must offer to download it")
+            Foundation.exit(1)
+        }
+        tap(download)
+        expect(
+            downloadedURL == URL(string: "https://tailscale.com/download"),
+            "Download Tailscale opens Tailscale's download page, the same one the host offers, got "
+                + "\(String(describing: downloadedURL))"
+        )
+        expect(
+            button(titled: "Look Again", in: content(of: missing)) != nil
+                && button(titled: "Open Tailscale", in: content(of: missing)) == nil,
+            "and sits with Look Again, with nothing to open"
+        )
+        expect(
+            !hasLabel(subtext, in: content(of: missing)),
+            "the not-installed state hides the list sentence as well"
+        )
+        expect(
+            hasLabel(
+                "Tailscale is not installed. Download\u{00A0}Tailscale and sign in, then choose Look\u{00A0}Again.",
+                in: content(of: missing)
+            ),
+            "the not-installed sentence holds both control names whole"
         )
 
         var openedURL: URL?
@@ -669,6 +792,13 @@ func testYourMachinesWindowTests() async {
         }
         tap(openTailscale)
         expect(openedURL == fakeAppURL, "tapping passes exactly the looked-up URL, not a reconstructed one")
+        expect(
+            hasLabel(
+                "Tailscale is not running. Start Tailscale and sign in, then choose Look\u{00A0}Again.",
+                in: content(of: installed)
+            ),
+            "the not-running sentence holds Look Again whole"
+        )
 
         let emptyTailnet = YourMachinesWindowController(
             store: InMemorySavedHostStore(), tailscaleAppURLLookup: { fakeAppURL }, onOpenTailscaleApp: { _ in }
@@ -679,12 +809,19 @@ func testYourMachinesWindowTests() async {
             "an empty tailnet is answered fine, not a reason to suggest opening Tailscale"
         )
         expect(
+            hasLabel("Nothing else is on your tailnet yet.", in: content(of: emptyTailnet)),
+            "an empty tailnet says what is empty in a heading of its own"
+        )
+        expect(
             hasLabel(
-                "Nothing else is on your tailnet yet. Sign in to Tailscale on the machine you want to work "
-                    + "on, then choose Look Again.",
+                "Sign in to Tailscale on the machine you want to work on, then choose Look\u{00A0}Again.",
                 in: content(of: emptyTailnet)
             ),
-            "an empty tailnet points at the actual fix -- getting the other machine onto the tailnet"
+            "and the line under it points at the actual fix -- getting the other machine onto the tailnet"
+        )
+        expect(
+            !hasLabel(subtext, in: content(of: emptyTailnet)),
+            "with no sentence about what the list will show above an empty one"
         )
 
         let loading = YourMachinesWindowController(store: InMemorySavedHostStore())
@@ -706,17 +843,17 @@ func testYourMachinesWindowTests() async {
         let controller = YourMachinesWindowController(store: InMemorySavedHostStore(hosts: [mini, studio]))
         controller.connectStarted(hostPublicKey: mini.hostPublicKey)
         expect(
-            hasLabel("mini.tail1234.ts.net \u{2014} connecting\u{2026}", in: content(of: controller)),
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}connecting\u{2026}", in: content(of: controller)),
             "a first dial is reported on this window's own row, not in a canvas nobody can see yet"
         )
         controller.attemptFailed(reason: "no answer")
         expect(
-            hasLabel("mini.tail1234.ts.net \u{2014} no answer", in: content(of: controller)),
-            "and so is an attempt that failed"
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}no answer, trying\u{00A0}again\u{2026}", in: content(of: controller)),
+            "and so is an attempt that failed, with the retry that follows it"
         )
         controller.stoppedTrying()
         expect(
-            hasLabel("mini.tail1234.ts.net \u{2014} no answer", in: content(of: controller)),
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}no answer", in: content(of: controller)),
             "a run that gave up leaves its reason where the person is looking"
         )
 
@@ -727,13 +864,13 @@ func testYourMachinesWindowTests() async {
         controller.hide()
         expect(!controller.isVisible, "a session that went live leaves this window off screen")
         expect(
-            hasLabel("mini.tail1234.ts.net", in: content(of: controller)),
+            hasLabel("mini.tail1234.ts.net \u{2014}\u{00A0}status unknown", in: content(of: controller)),
             "and the row it dialled is back to saying where that machine is"
         )
 
         controller.beginPairAgain(with: studio)
         expect(
-            hasLabel("Type the Code Shown on Studio", in: content(of: controller)),
+            hasLabel("Type the code shown on Studio.", in: content(of: controller)),
             "the overlay's Pair again opens this window on that machine's code step"
         )
         controller.showList()
@@ -829,6 +966,48 @@ func testYourMachinesWindowTests() async {
 /// reading "More actions" with no machine named would leave a person unable
 /// to tell one row's control from another's.
 @MainActor
+func testYourMachinesAddressErrorsFitWithoutMovingFieldsTests() {
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    controller.showCodeStep(for: nil)
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+    let address = storedValue("addressField", of: controller, as: NSTextField.self)
+    let hint = storedValue("addressHint", of: controller, as: NSTextField.self)
+    let code = storedValue("codeField", of: controller, as: NSTextField.self)
+    let name = storedValue("nameField", of: controller, as: NSTextField.self)
+    guard let pair = button(titled: "Pair", in: root) else {
+        expect(false, "the manual code step has Pair")
+        return
+    }
+    func frames() -> [NSRect] {
+        [code, name, pair].map { $0.convert($0.bounds, to: root) }
+    }
+    let restingFrames = frames()
+    let restingHeight = root.bounds.height
+    for value in ["http://mini.local", "mini.local/path", "mini local", "user@mini.local", "[mini.local", "mini.local:0", "mini_local", "mini.local", ""] {
+        address.stringValue = value
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+        root.layoutSubtreeIfNeeded()
+        let message = ViewerPairingForm(address: value).addressState.message
+        if let message {
+            expect(hint.stringValue == message && !hint.isHidden, "the address error is shown in full")
+        }
+        let text = NSAttributedString(string: hint.stringValue, attributes: [.font: hint.font!])
+        let needed = ceil(text.boundingRect(
+            with: NSSize(width: hint.bounds.width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        ).height)
+        expect(
+            hint.bounds.height >= needed,
+            "the complete address message for \(value) needs \(needed)pt but has \(hint.bounds.height)pt: \(hint.stringValue)"
+        )
+        expect(frames() == restingFrames, "address validation keeps the code, name and Pair frames stable")
+        expect(root.bounds.height == restingHeight, "address validation keeps the form height stable")
+    }
+    print("PASS: every address error fits in full without moving the form")
+}
+
+@MainActor
 func testYourMachinesWindowMoreButtonAccessibilityLabelTests() {
     let mini = testMachine("Loft", key: 1, host: "mini.tail1234.ts.net")
     let controller = YourMachinesWindowController(store: InMemorySavedHostStore(hosts: [mini]))
@@ -845,6 +1024,77 @@ func testYourMachinesWindowMoreButtonAccessibilityLabelTests() {
     expect(more.toolTip == more.accessibilityLabel(), "and its tooltip says the same thing")
 
     print("PASS: a saved machine's row's \"\u{2026}\" button carries an accessibility label naming that machine")
+}
+
+/// The six-point dot drawn before a row's detail line, which sits in a slot
+/// as the first item of the stack that holds the line.
+@MainActor
+private func rowDot(besideLabel label: NSTextField) -> NSView? {
+    guard let stack = label.superview as? NSStackView, let slot = stack.arrangedSubviews.first,
+          slot !== label else { return nil }
+    return slot.subviews.first { $0.frame.size == NSSize(width: 6, height: 6) }
+}
+
+/// Every row draws a dot before its detail line, whatever it says, so the
+/// addresses of an idle row, a failed one and one nothing is known about
+/// start at the same place.
+@MainActor
+func testYourMachinesRowDetailLinesShareOneLeftEdgeTests() {
+    let idle = testMachine("Loft", key: 1, host: "mini.tail1234.ts.net")
+    let failing = testMachine("Studio", key: 2, host: "studio.tail1234.ts.net")
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore(hosts: [idle, failing]))
+    controller.connectStarted(hostPublicKey: failing.hostPublicKey)
+    controller.attemptFailed(reason: "no answer")
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+
+    guard let idleDetail = label(containing: "mini.tail1234.ts.net", in: root),
+          let failedDetail = label(containing: "studio.tail1234.ts.net", in: root) else {
+        expect(false, "both rows show a detail line")
+        return
+    }
+    let idleX = idleDetail.convert(idleDetail.bounds, to: root).minX
+    let failedX = failedDetail.convert(failedDetail.bounds, to: root).minX
+    expect(abs(idleX - failedX) < 0.5, "an idle row's address and a failed row's start together, got \(idleX) and \(failedX)")
+    expect(
+        rowDot(besideLabel: idleDetail) != nil,
+        "a row nothing is known about still draws a dot before its address"
+    )
+
+    print("PASS: every row's detail line starts at the same x, dot or not")
+}
+
+/// The "..." glyph rides the text baseline, so its ink sits low in its own
+/// frame; the button has to put the ink, not the frame, on its centre.
+@MainActor
+func testYourMachinesMoreButtonEllipsisIsCentredTests() {
+    let mini = testMachine("Loft", key: 1, host: "mini.tail1234.ts.net")
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore(hosts: [mini]))
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+    guard let more = button(titled: "\u{2026}", in: root) else {
+        expect(false, "a saved machine's row has a \"\u{2026}\" button")
+        return
+    }
+    let side = Int((more.bounds.width * 2).rounded())
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: Int((more.bounds.height * 2).rounded()),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+        bytesPerRow: 0, bitsPerPixel: 0
+    )!
+    rep.size = more.bounds.size
+    more.cacheDisplay(in: more.bounds, to: rep)
+    var minY = Int.max, maxY = -1
+    for y in 0..<rep.pixelsHigh {
+        for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 {
+            minY = min(minY, y); maxY = max(maxY, y)
+        }
+    }
+    expect(maxY >= 0, "the \"\u{2026}\" button draws its glyph")
+    let offset = Double(minY + maxY + 1) / 2 - Double(rep.pixelsHigh) / 2
+    expect(abs(offset) <= 1.0, "the \"\u{2026}\" ink is within half a point of its button's centre, got \(offset) px at 2x")
+
+    print("PASS: the \"\u{2026}\" glyph sits on the middle of its button")
 }
 
 /// `ViewerFormControls.actionButton`'s own `>= 96` width floor only pads a
@@ -893,6 +1143,87 @@ func testViewerFormControlsButtonFontSizeTests() {
     )
 
     print("PASS: ViewerFormControls' own buttons are 13pt, matching the status panel's own buttons")
+}
+
+/// AppKit dims a disabled button's attributed title again on top of the colour
+/// set for it, which drew Pair lighter than the `muted2` the design names for a
+/// disabled action. The drawn pixels are what is measured, not the colour the
+/// title carries: the brightest pixels of the title are the ones the glyph
+/// covers fully, and they are the title's own colour.
+@MainActor
+func testViewerDisabledActionButtonTitleDrawsAsMuted2Tests() {
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    controller.showCodeStep(for: ViewerPairingDevice(address: "mini.tail1234.ts.net", name: "Workstation"))
+    let root = content(of: controller)
+    guard let pair = button(titled: "Pair", in: root) else {
+        expect(false, "the code step offers Pair")
+        return
+    }
+    expect(!pair.isEnabled, "Pair is disabled until a code is typed")
+    root.layoutSubtreeIfNeeded()
+
+    let scale = 2
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int(root.bounds.width) * scale,
+        pixelsHigh: Int(root.bounds.height) * scale,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 32
+    ), let data = rep.bitmapData else {
+        expect(false, "a bitmap to draw the window into")
+        return
+    }
+    rep.size = root.bounds.size
+    root.cacheDisplay(in: root.bounds, to: rep)
+
+    // The glyphs only: inside the button's own 1pt border and rounded corners.
+    let frame = pair.convert(pair.bounds, to: root).insetBy(dx: 6, dy: 6)
+    let top = root.isFlipped ? frame.minY : root.bounds.height - frame.maxY
+    let bytesPerPixel = rep.bitsPerPixel / 8
+    func pixel(_ x: Int, _ y: Int) -> [Int] {
+        let offset = y * rep.bytesPerRow + x * bytesPerPixel
+        return [Int(data[offset]), Int(data[offset + 1]), Int(data[offset + 2])]
+    }
+    var brightest = pixel(Int(frame.minX) * scale, Int(top) * scale)
+    for y in Int(top) * scale..<Int(top + frame.height) * scale {
+        for x in Int(frame.minX) * scale..<Int(frame.maxX) * scale where pixel(x, y).reduce(0, +) > brightest.reduce(0, +) {
+            brightest = pixel(x, y)
+        }
+    }
+
+    guard let muted2 = ViewerDesign.muted2.nsColor.usingColorSpace(rep.colorSpace) else {
+        expect(false, "muted2 in the bitmap's colour space")
+        return
+    }
+    let expected = [muted2.redComponent, muted2.greenComponent, muted2.blueComponent].map { Int(($0 * 255).rounded()) }
+    expect(
+        zip(brightest, expected).allSatisfy { abs($0 - $1) <= 3 },
+        "the disabled Pair title's brightest pixel is \(brightest), not within 3 per channel of muted2 \(expected)"
+    )
+
+    let buttonFrame = pair.convert(pair.bounds, to: root)
+    var inkLeft = Int.max
+    var inkRight = Int.min
+    for y in Int(top) * scale..<Int(top + frame.height) * scale {
+        for x in Int(buttonFrame.minX + 1) * scale..<Int(buttonFrame.maxX - 1) * scale {
+            if zip(pixel(x, y), expected).allSatisfy({ abs($0 - $1) <= 3 }) {
+                inkLeft = min(inkLeft, x)
+                inkRight = max(inkRight, x)
+            }
+        }
+    }
+    let inkCenter = CGFloat(inkLeft + inkRight) / 2 / CGFloat(scale)
+    expect(
+        inkLeft <= inkRight && abs(inkCenter - buttonFrame.midX) <= 2,
+        "the disabled title stays centered in its button, got \(inkCenter)pt against \(buttonFrame.midX)pt"
+    )
+
+    print("PASS: a disabled action button's title is drawn in muted2, not dimmed again")
 }
 
 /// `ViewerPairingFieldCell`'s own title box: centred in the field's bounds,
@@ -1055,7 +1386,10 @@ func testViewerPairingFieldSelectionColoursTests() {
 func testViewerPairingFieldAccessibilityPlaceholderTests() {
     let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
     controller.showCodeStep(for: nil)
-    for (name, placeholder) in [("codeField", "000 000"), ("addressField", "mini.local"), ("nameField", "Studio")] {
+    let placeholders = [
+        ("codeField", "000 000"), ("addressField", "mini.local"), ("nameField", "Uses its address")
+    ]
+    for (name, placeholder) in placeholders {
         let field = storedValue(name, of: controller, as: NSTextField.self)
         field.window?.makeFirstResponder(field)
         expect(field.currentEditor() != nil, "\(name) is being edited once it has focus")
@@ -1163,6 +1497,123 @@ private func isShown(_ view: NSView) -> Bool {
     return true
 }
 
+private func studioPeerRow() -> TailnetDevicePickerRow {
+    TailnetDevicePickerRow(peer: TailnetPeer(
+        id: "1", displayName: "Studio", magicDNSName: "studio.tail1234.ts.net",
+        tailnetIPv4: "100.64.1.7", tailnetIPv6: nil, isOnline: true, isThisMachine: false
+    ))
+}
+
+/// A machine's address is set in one face wherever it is named: the picker
+/// of tailnet devices and the list of saved machines read alike.
+@MainActor
+func testYourMachinesPickerAndListShareTheAddressFontTests() {
+    let listed = YourMachinesWindowController(
+        store: InMemorySavedHostStore(hosts: [testMachine("Studio", key: 1, host: "studio.tail1234.ts.net")])
+    )
+    let picker = YourMachinesWindowController(store: InMemorySavedHostStore())
+    picker.apply(deviceList: .devices([studioPeerRow()]))
+
+    guard let listAddress = label(containing: "studio.tail1234.ts.net", in: content(of: listed)),
+          let pickerAddress = label(containing: "studio.tail1234.ts.net", in: content(of: picker)),
+          let listFont = listAddress.font, let pickerFont = pickerAddress.font else {
+        expect(false, "both the list and the picker show the machine's address")
+        return
+    }
+    expect(
+        pickerFont.fontName == listFont.fontName && pickerFont.pointSize == listFont.pointSize,
+        "the picker sets the address in the list's \(listFont.fontName) \(listFont.pointSize), got "
+            + "\(pickerFont.fontName) \(pickerFont.pointSize)"
+    )
+
+    print("PASS: the picker and the list set a machine's address in the same font")
+}
+
+/// The add step's three links start their words at one x, whatever the width
+/// of the icon ahead of each.
+@MainActor
+func testYourMachinesAddStepLinkTitlesShareOneLeftEdgeTests() {
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    controller.apply(deviceList: .devices([studioPeerRow()]))
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+
+    var edges: [(String, CGFloat)] = []
+    for title in ["Look Again", "Enter Address Manually\u{2026}", "Back"] {
+        guard let link = button(titled: title, in: root), let cell = link.cell as? NSButtonCell else {
+            expect(false, "the add step offers \(title)")
+            return
+        }
+        let titleRect = cell.titleRect(forBounds: link.bounds)
+        edges.append((title, link.convert(NSPoint(x: titleRect.minX, y: 0), to: root).x))
+    }
+    let reference = edges[0].1
+    for (title, x) in edges {
+        expect(abs(x - reference) < 0.5, "\(title) starts its word at \(x), where Look Again starts at \(reference)")
+    }
+
+    print("PASS: the add step's links start their words on one edge")
+}
+
+/// A pairing that fails leaves the caret after the code that was typed, not
+/// the whole code selected.
+@MainActor
+func testYourMachinesCodeFieldIsNotSelectedAfterAFailedPairingTests() async {
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    controller.sendPairIntent = { _ in .sent }
+    controller.pair = { _, _ in .failed(.refused(reason: "invalid-code")) }
+    controller.showCodeStep(for: ViewerPairingDevice(address: "studio.tail1234.ts.net", name: "Studio"))
+    let codeField = storedValue("codeField", of: controller, as: NSTextField.self)
+    codeField.stringValue = "418297"
+    controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: nil))
+    triggerSubmit(controller)
+    await pumpUntil { storedValue("isPairing", of: controller, as: Bool.self) == false }
+
+    guard let editor = codeField.currentEditor() as? NSTextView else {
+        expect(false, "the code field takes focus again so the code can be corrected")
+        return
+    }
+    let selection = editor.selectedRange()
+    expect(
+        selection.length == 0 && selection.location == (editor.string as NSString).length,
+        "the caret sits after the code with nothing selected, got \(selection) in \"\(editor.string)\""
+    )
+
+    print("PASS: after a refused code the caret is at the end of the code, nothing selected")
+}
+
+/// What went wrong and what to do about it read as one message: the detail
+/// sits right under its headline, not a section's gap below.
+@MainActor
+func testYourMachinesPairingMessageHeadlineAndDetailSitTogetherTests() async {
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    controller.sendPairIntent = { _ in .sent }
+    controller.pair = { _, _ in .failed(.refused(reason: "invalid-code")) }
+    controller.showCodeStep(for: ViewerPairingDevice(address: "studio.tail1234.ts.net", name: "Studio"))
+    let headline = storedValue("messageHeadline", of: controller, as: NSTextField.self)
+    let detail = storedValue("messageDetail", of: controller, as: NSTextField.self)
+    expect(!isShown(headline) && !isShown(detail), "before anything goes wrong there is no message on the step")
+
+    let codeField = storedValue("codeField", of: controller, as: NSTextField.self)
+    codeField.stringValue = "418297"
+    controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: nil))
+    triggerSubmit(controller)
+    await pumpUntil { storedValue("isPairing", of: controller, as: Bool.self) == false }
+
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+    expect(isShown(headline) && isShown(detail), "a refused code shows its headline and its detail")
+    let headlineFrame = headline.convert(headline.bounds, to: root)
+    let detailFrame = detail.convert(detail.bounds, to: root)
+    let gap = headlineFrame.minY - detailFrame.maxY
+    expect(
+        gap >= 0 && gap <= ViewerDesign.Space.xs,
+        "the detail starts at most \(ViewerDesign.Space.xs) below its headline, got \(gap)"
+    )
+
+    print("PASS: a pairing message's headline and detail sit together")
+}
+
 /// The update line sits beneath the list, on every step, and carries
 /// **Restart Now** only when it is asked to.
 @MainActor
@@ -1200,9 +1651,30 @@ func testYourMachinesWindowUpdateLineTests() {
     tap(restart)
     expect(restarts == 1, "Restart Now asks for the restart")
 
+    let updateLabel = storedValue("updateLabel", of: controller, as: NSTextField.self)
+    expect(
+        updateLabel.textColor == ViewerDesign.muted.nsColor,
+        "a ready line is drawn in the muted ink, got \(String(describing: updateLabel.textColor))"
+    )
+
     controller.setUpdateLine(ViewerUpdateLine(text: ready, offersRestartNow: false))
     expect(isShown(line), "during a session the line stays")
     expect(!isShown(restart), "and Restart Now does not")
+
+    controller.setUpdateLine(ViewerUpdateLine(
+        text: "Sensorium could not update: the download did not match the release. It keeps running 0.4.0.",
+        offersRestartNow: false,
+        isFailure: true
+    ))
+    expect(
+        updateLabel.textColor == ViewerDesign.warn.nsColor,
+        "a failure line is drawn in the warning colour, got \(String(describing: updateLabel.textColor))"
+    )
+    controller.setUpdateLine(ViewerUpdateLine(text: ready, offersRestartNow: false))
+    expect(
+        updateLabel.textColor == ViewerDesign.muted.nsColor,
+        "and the next line that is not a failure is muted again, got \(String(describing: updateLabel.textColor))"
+    )
 
     controller.showAddAMachine()
     expect(
@@ -1213,5 +1685,488 @@ func testYourMachinesWindowUpdateLineTests() {
     controller.setUpdateLine(nil)
     expect(!isShown(line), "nothing to say hides the line")
     print("PASS: Your Machines shows the update line beneath the list on every step, with Restart Now only when offered")
+}
+
+/// The saved-machine row buttons in the order the list draws them.
+@MainActor
+private func savedMachineRows(in view: NSView) -> [NSButton] {
+    var found: [NSButton] = []
+    for subview in view.subviews {
+        if String(describing: type(of: subview)) == "SavedMachineRowButton", let row = subview as? NSButton {
+            found.append(row)
+        }
+        found += savedMachineRows(in: subview)
+    }
+    return found.sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+}
+
+/// Every shown button titled `title` under `view`, in tree order.
+@MainActor
+private func shownButtons(titled title: String, in view: NSView) -> [NSButton] {
+    var found: [NSButton] = []
+    for subview in view.subviews {
+        if let candidate = subview as? NSButton, candidate.attributedTitle.string == title, isShown(candidate) {
+            found.append(candidate)
+        }
+        found += shownButtons(titled: title, in: subview)
+    }
+    return found
+}
+
+/// A row's Cancel is a button, filled and outlined as the secondary
+/// "Add a Machine" is, not bare text on the row's own fill.
+@MainActor
+func testYourMachinesRowCancelDrawsLikeASecondaryButtonTests() {
+    let mini = testMachine("Loft", key: 1, host: "mini.tail1234.ts.net")
+    let studio = testMachine("Studio", key: 2, host: "studio.tail1234.ts.net")
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore(hosts: [mini, studio]))
+
+    for (state, begin) in [
+        ("while the row is dialling", { controller.connectStarted(hostPublicKey: mini.hostPublicKey) }),
+        ("after an attempt failed", { controller.attemptFailed(reason: "no answer") })
+    ] as [(String, () -> Void)] {
+        begin()
+        let root = content(of: controller)
+        root.layoutSubtreeIfNeeded()
+        guard let add = shownButtons(titled: "Add a Machine", in: root).first, let addLayer = add.layer else {
+            expect(false, "the list offers Add a Machine \(state)")
+            return
+        }
+        let cancels = shownButtons(titled: "Cancel", in: root)
+        expect(cancels.count == 1, "exactly one Cancel is on the list \(state), got \(cancels.count)")
+        guard let layer = cancels.first?.layer else {
+            expect(false, "the row's Cancel has a layer to draw its fill and border on \(state)")
+            return
+        }
+        expect(
+            layer.backgroundColor == ViewerDesign.chromeBg2.cgColor && layer.backgroundColor == addLayer.backgroundColor,
+            "Cancel \(state) is filled as Add a Machine is"
+        )
+        expect(
+            layer.borderWidth == 1 && layer.borderWidth == addLayer.borderWidth
+                && layer.borderColor == ViewerDesign.line.cgColor && layer.borderColor == addLayer.borderColor,
+            "Cancel \(state) has the same 1 px border, got \(layer.borderWidth)"
+        )
+        expect(
+            layer.cornerRadius == ViewerDesign.Radius.base,
+            "and the same corner radius, got \(layer.cornerRadius)"
+        )
+    }
+
+    print("PASS: a row's Cancel draws with the secondary button's fill and 1 px border")
+}
+
+/// The picker's rows read as the list's do: a status dot beside the address,
+/// the name in ink and the address muted whether the device is online or not,
+/// and every row still takes the click.
+@MainActor
+func testYourMachinesPickerRowsShareTheListsDotAndDoNotDimTests() {
+    func peerRow(_ name: String, address: String, isOnline: Bool) -> TailnetDevicePickerRow {
+        TailnetDevicePickerRow(peer: TailnetPeer(
+            id: name, displayName: name, magicDNSName: address,
+            tailnetIPv4: "100.64.1.7", tailnetIPv6: nil, isOnline: isOnline, isThisMachine: false
+        ))
+    }
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    controller.apply(deviceList: .devices([
+        peerRow("Workstation", address: "mini.tail1234.ts.net", isOnline: true),
+        peerRow("Studio", address: "studio.tail1234.ts.net", isOnline: false)
+    ]))
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+
+    for (name, address, dotColor, kind) in [
+        ("Workstation", "mini.tail1234.ts.net", ViewerDesign.ok, "online"),
+        ("Studio", "studio.tail1234.ts.net", ViewerDesign.bad, "offline")
+    ] {
+        guard let title = label(containing: name, in: root),
+              let subtitle = label(containing: address, in: root) else {
+            expect(false, "the picker shows the \(kind) device's name and address")
+            return
+        }
+        expect(
+            title.textColor == ViewerDesign.ink.nsColor,
+            "an \(kind) device's name is in ink, got \(String(describing: title.textColor))"
+        )
+        expect(
+            subtitle.textColor == ViewerDesign.muted.nsColor,
+            "an \(kind) device's address is the list's muted ink, got \(String(describing: subtitle.textColor))"
+        )
+        guard let dot = rowDot(besideLabel: subtitle) else {
+            expect(false, "an \(kind) device's row draws a status dot before its address")
+            return
+        }
+        expect(
+            dot.layer?.backgroundColor == dotColor.cgColor,
+            "an \(kind) device's dot is the list's \(kind) colour"
+        )
+        var row: NSView? = subtitle
+        while let candidate = row, String(describing: type(of: candidate)) != "TailnetDeviceRowButton" {
+            row = candidate.superview
+        }
+        guard let rowButton = row as? NSButton, let parent = rowButton.superview else {
+            expect(false, "the \(kind) device's row is a button")
+            return
+        }
+        let centre = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: parent)
+        expect(
+            rowButton.isEnabled && rowButton.hitTest(centre) === rowButton,
+            "an \(kind) device's row stays clickable, over its dot too"
+        )
+    }
+
+    print("PASS: the picker's rows carry the list's dot, muted address and ink name, offline or not, and stay clickable")
+}
+
+/// The add flow's closing buttons read left to right as leaving, then going on.
+@MainActor
+func testYourMachinesCodeStepPutsBackBeforePairTests() {
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    controller.showCodeStep(for: ViewerPairingDevice(address: "mini.local", name: "Loft"))
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+    guard let back = button(titled: "Back", in: root), let pair = button(titled: "Pair", in: root) else {
+        expect(false, "the code step offers Back and Pair")
+        return
+    }
+    let backFrame = back.convert(back.bounds, to: root)
+    let pairFrame = pair.convert(pair.bounds, to: root)
+    expect(
+        backFrame.maxX <= pairFrame.minX,
+        "Back sits to the left of Pair, got Back \(backFrame) and Pair \(pairFrame)"
+    )
+    expect(pair.keyEquivalent == "\r", "and Pair, on the right, is still the default button")
+
+    controller.showCodeStep(for: nil)
+    root.layoutSubtreeIfNeeded()
+    if let manualBack = button(titled: "Back", in: root), let manualPair = button(titled: "Pair", in: root) {
+        expect(
+            manualBack.convert(manualBack.bounds, to: root).maxX <= manualPair.convert(manualPair.bounds, to: root).minX,
+            "the same order holds when the address is typed by hand"
+        )
+    } else {
+        expect(false, "the manual code step offers Back and Pair")
+    }
+
+    print("PASS: the code step puts Back on the left of Pair")
+}
+
+/// Open Tailscale and Download Tailscale are links like the others on their
+/// step: their own line, at the same left edge, not beside Look Again, and
+/// above it, since the sentence above them says to start or download Tailscale
+/// and only then to choose Look Again.
+@MainActor
+func testYourMachinesOpenTailscaleStacksWithTheOtherLinksTests() {
+    let controller = YourMachinesWindowController(
+        store: InMemorySavedHostStore(),
+        tailscaleAppURLLookup: { URL(fileURLWithPath: "/Applications/Tailscale.app") },
+        onOpenTailscaleApp: { _ in }
+    )
+    controller.apply(deviceList: .unreachable(reason: TailnetDevicePickerFetchError.tailscaledUnreachable.reason))
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+    guard let look = button(titled: "Look Again", in: root), let open = button(titled: "Open Tailscale", in: root),
+          let manual = button(titled: "Enter Address Manually\u{2026}", in: root) else {
+        expect(false, "the unreachable step offers Look Again, Open Tailscale and Enter Address Manually")
+        return
+    }
+    func titleX(_ link: NSButton, in root: NSView) -> CGFloat {
+        guard let cell = link.cell as? NSButtonCell else { return .nan }
+        return link.convert(NSPoint(x: cell.titleRect(forBounds: link.bounds).minX, y: 0), to: root).x
+    }
+    expect(
+        abs(titleX(open, in: root) - titleX(look, in: root)) < 0.5
+            && abs(titleX(open, in: root) - titleX(manual, in: root)) < 0.5,
+        "Open Tailscale starts its word where the other links do, got \(titleX(open, in: root)) against "
+            + "\(titleX(look, in: root))"
+    )
+    let lookFrame = look.convert(look.bounds, to: root)
+    let openFrame = open.convert(open.bounds, to: root)
+    let manualFrame = manual.convert(manual.bounds, to: root)
+    expect(
+        lookFrame.maxY <= openFrame.minY && manualFrame.maxY <= lookFrame.minY,
+        "it has its own line above Look Again, which sits above Enter Address Manually, got \(openFrame), \(lookFrame), \(manualFrame)"
+    )
+
+    let notInstalled = YourMachinesWindowController(
+        store: InMemorySavedHostStore(), tailscaleAppURLLookup: { nil }, onOpenTailscaleApp: { _ in }
+    )
+    notInstalled.apply(deviceList: .unreachable(reason: TailnetDevicePickerFetchError.tailscaleNotInstalled.reason))
+    let notInstalledRoot = content(of: notInstalled)
+    notInstalledRoot.layoutSubtreeIfNeeded()
+    guard let download = button(titled: "Download Tailscale", in: notInstalledRoot),
+          let lookAgain = button(titled: "Look Again", in: notInstalledRoot) else {
+        expect(false, "the not-installed step offers Download Tailscale and Look Again")
+        return
+    }
+    expect(
+        abs(titleX(download, in: notInstalledRoot) - titleX(lookAgain, in: notInstalledRoot)) < 0.5,
+        "Download Tailscale starts its word where Look Again does"
+    )
+    expect(
+        lookAgain.convert(lookAgain.bounds, to: notInstalledRoot).maxY
+            <= download.convert(download.bounds, to: notInstalledRoot).minY,
+        "Download Tailscale has its own line above Look Again"
+    )
+
+    print("PASS: Open Tailscale stacks with the step's other links")
+}
+
+/// The address is a name or a number a person reads and types, so it is set
+/// in the same face as the name beside it; the pairing code keeps its mono.
+@MainActor
+func testYourMachinesAddressFieldIsNotMonospacedTests() {
+    // Read before any step shows a field: the one being edited holds its placeholder aside.
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    let addressField = storedValue("addressField", of: controller, as: NSTextField.self)
+    let nameField = storedValue("nameField", of: controller, as: NSTextField.self)
+    let codeField = storedValue("codeField", of: controller, as: NSTextField.self)
+
+    func placeholderFont(_ field: NSTextField) -> NSFont? {
+        guard let text = field.placeholderAttributedString, text.length > 0 else { return nil }
+        return text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+    }
+    expect(
+        addressField.font?.fontName == nameField.font?.fontName,
+        "the typed address is set in the name field's face, got \(addressField.font?.fontName ?? "nil") "
+            + "and \(nameField.font?.fontName ?? "nil")"
+    )
+    expect(
+        placeholderFont(addressField) != nil
+            && placeholderFont(addressField)?.fontName == placeholderFont(nameField)?.fontName,
+        "so is its placeholder, got \(placeholderFont(addressField)?.fontName ?? "nil")"
+    )
+    expect(
+        codeField.font?.fontName != nameField.font?.fontName,
+        "the pairing code keeps its own monospaced face"
+    )
+
+    print("PASS: the address field is set in the interface face, not the monospaced one")
+}
+
+/// Every row is two lines tall with a dot before the second, whether or not
+/// anything is known about the machine, and a long name takes the width the
+/// row's controls leave it while the dot stays beside the first line of an
+/// address that wraps.
+@MainActor
+func testYourMachinesRowsShareOneStructureAndUseTheirWidthTests() {
+    let named = testMachine("Loft", key: 1, host: "mini.tail1234.ts.net")
+    let unnamed = testMachine("100.64.1.9", key: 2, host: "100.64.1.9")
+    let longName = String(repeating: "Kestrel-Field-Station-", count: 4) + "Notebook"
+    let longAddress = String(repeating: "kestrel-field-station-notebook-", count: 3) + "annex.tail1234.ts.net"
+    let long = testMachine(longName, key: 3, host: longAddress)
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore(hosts: [named, unnamed, long]))
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+
+    let rows = savedMachineRows(in: root)
+    guard rows.count == 3 else {
+        expect(false, "the list draws three rows, got \(rows.count)")
+        return
+    }
+    expect(
+        abs(rows[0].frame.height - rows[1].frame.height) < 0.5,
+        "an unnamed machine's row is as tall as a named one's, got \(rows[1].frame.height) and \(rows[0].frame.height)"
+    )
+    guard let status = label(containing: "status unknown", in: rows[1]), rowDot(besideLabel: status) != nil else {
+        expect(false, "an unnamed machine's second line is a dot and its status")
+        return
+    }
+
+    guard let name = label(containing: "Kestrel-Field-Station-Kestrel", in: rows[2]),
+          let detail = label(containing: "kestrel-field-station-notebook", in: rows[2]),
+          let more = button(titled: "\u{2026}", in: rows[2]) else {
+        expect(false, "the long row shows its name, its address and its more button")
+        return
+    }
+    let nameFrame = name.convert(name.bounds, to: rows[2])
+    let moreFrame = more.convert(more.bounds, to: rows[2])
+    expect(
+        moreFrame.minX - nameFrame.maxX < 12,
+        "a long name runs up to the row's controls, got its right edge at \(nameFrame.maxX) and the controls at \(moreFrame.minX)"
+    )
+
+    // The content view is not flipped, so a higher y is higher on screen.
+    let detailFrame = detail.convert(detail.bounds, to: root)
+    let lineHeight = ceil((detail.font ?? NSFont.systemFont(ofSize: 12)).boundingRectForFont.height)
+    expect(detailFrame.height > lineHeight * 1.5, "the long address wraps in this fixture, got height \(detailFrame.height)")
+    guard let longDot = rowDot(besideLabel: detail) else {
+        expect(false, "the long row has a dot before its address")
+        return
+    }
+    let dotFrame = longDot.convert(longDot.bounds, to: root)
+    let fromTop = detailFrame.maxY - dotFrame.midY
+    expect(
+        fromTop > 0 && fromTop < lineHeight,
+        "the dot sits beside the address's first line, got \(fromTop) below its top against a line of "
+            + "\(lineHeight): address \(detailFrame), dot \(dotFrame)"
+    )
+
+    print("PASS: every row has the same two lines, and a long row uses its width and keeps the dot on the first line")
+}
+/// What the code step's three fields draw as text, judged on the pixels at
+/// two to the point: the contrast of an empty field's placeholder, and the
+/// column where text starts whether it is at rest, being edited, or typed.
+@MainActor
+func testViewerPairingFieldTextTests() {
+    func luminance(_ color: NSColor) -> Double {
+        guard let c = color.usingColorSpace(.sRGB) else { return 0 }
+        func channel(_ v: CGFloat) -> Double {
+            let v = Double(v)
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(c.redComponent) + 0.7152 * channel(c.greenComponent) + 0.0722 * channel(c.blueComponent)
+    }
+
+    /// The field drawn at two pixels to the point.
+    func render(_ field: NSTextField) -> NSBitmapImageRep? {
+        field.displayIfNeeded()
+        guard let rep = field.bitmapImageRepForCachingDisplay(in: field.bounds) else { return nil }
+        field.cacheDisplay(in: field.bounds, to: rep)
+        return rep
+    }
+
+    /// The brightest pixel inside the border against the fill beside it, as a
+    /// contrast ratio.
+    func drawnContrast(_ field: NSTextField) -> Double? {
+        guard let rep = render(field) else { return nil }
+        let scale = CGFloat(rep.pixelsHigh) / field.bounds.height
+        let border = Int(3 * scale)
+        guard let fill = rep.colorAt(x: Int(4 * scale), y: rep.pixelsHigh / 2) else { return nil }
+        let background = luminance(fill)
+        var brightest = background
+        for y in border..<(rep.pixelsHigh - border) {
+            for x in border..<(rep.pixelsWide - border) {
+                if let color = rep.colorAt(x: x, y: y) { brightest = max(brightest, luminance(color)) }
+            }
+        }
+        return (brightest + 0.05) / (background + 0.05)
+    }
+
+    /// The first column, in pixels from the field's left edge, holding text,
+    /// past the border and left of any caret.
+    func firstInkColumn(_ field: NSTextField) -> Int? {
+        guard let rep = render(field) else { return nil }
+        let scale = CGFloat(rep.pixelsHigh) / field.bounds.height
+        let border = Int(3 * scale)
+        for x in border..<(rep.pixelsWide - border) {
+            for y in border..<(rep.pixelsHigh - border) {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if color.brightnessComponent > 0.3 { return x }
+            }
+        }
+        return nil
+    }
+
+    func type(_ text: String, into field: NSTextField) {
+        field.window?.makeFirstResponder(field)
+        (field.currentEditor() as? NSTextView)?.insertText(text, replacementRange: NSRange(location: 0, length: 0))
+    }
+
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore())
+    controller.showCodeStep(for: nil)
+    let root = content(of: controller)
+    root.layoutSubtreeIfNeeded()
+    let address = storedValue("addressField", of: controller, as: NSTextField.self)
+    let code = storedValue("codeField", of: controller, as: NSTextField.self)
+    let name = storedValue("nameField", of: controller, as: NSTextField.self)
+    // The address field takes focus when the step opens, which holds its placeholder aside.
+    address.window?.makeFirstResponder(nil)
+
+    // Placeholders are the muted token, which clears AA on the field's fill;
+    // the dimmer token this replaced did not.
+    for (title, field) in [("address", address), ("code", code), ("name", name)] {
+        let colour = field.placeholderAttributedString?
+            .attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        expect(
+            colour.map { abs(luminance($0) - luminance(ViewerDesign.muted.nsColor)) < 0.002 } == true,
+            "the \(title) placeholder is the muted token, got \(String(describing: colour))"
+        )
+        guard let ratio = drawnContrast(field) else {
+            expect(false, "the \(title) field draws its placeholder")
+            continue
+        }
+        expect(
+            ratio >= 4.5,
+            "the \(title) placeholder's brightest pixel is \(ratio):1 on the field's fill, under the 4.5:1 AA floor"
+        )
+    }
+
+    // Text starts at one inset: typed into a field it lands where the same
+    // glyph rests, and the two sans fields agree with each other. A glyph's own
+    // side bearing is compared against itself, never against another glyph's.
+    let restingZero = firstInkColumn(code)
+    type("000", into: code)
+    let typedZero = firstInkColumn(code)
+    expect(
+        restingZero != nil && typedZero != nil && abs(restingZero! - typedZero!) <= 1,
+        "the placeholder's zero and a typed zero start in the same column, got \(String(describing: restingZero)) "
+            + "and \(String(describing: typedZero)) px"
+    )
+
+    address.window?.makeFirstResponder(nil)
+    address.stringValue = "mini"
+    name.stringValue = "mini"
+    let restingAddress = firstInkColumn(address)
+    let restingName = firstInkColumn(name)
+    expect(
+        restingAddress != nil && restingAddress == restingName,
+        "the address and name fields start the same text in the same column, got "
+            + "\(String(describing: restingAddress)) and \(String(describing: restingName)) px"
+    )
+    type("mini", into: name)
+    let typedName = firstInkColumn(name)
+    expect(
+        restingName != nil && typedName != nil && abs(restingName! - typedName!) <= 1,
+        "name text starts where it did at rest once it is being edited, got \(String(describing: restingName)) "
+            + "and \(String(describing: typedName)) px"
+    )
+    name.window?.makeFirstResponder(nil)
+
+    print("PASS: the pairing fields' placeholders clear AA and their text starts at one inset")
+}
+
+/// A session-owned virtual display is "Private Desktop" to the person at the
+/// viewer, in every title the Screen menu and a machine's row menu offer.
+@MainActor
+func testViewerMenusNameThePrivateDesktopTests() {
+    let office = HostScreenListEntry(
+        opaqueToken: Data([9, 9]),
+        label: "Office",
+        logicalWidth: 1920,
+        logicalHeight: 1080,
+        backingScale: 2,
+        isBuiltin: false,
+        displayIdentity: "office-display-id"
+    )
+    let screen = ScreenMenuState(
+        items: ScreenMenuPlan.items(displays: [office], selectedToken: nil),
+        startWith: ScreenMenuPlan.startWithMenu(
+            preference: .hostScreenWhenOffered, offeredHostScreens: [office], isHostScreenSessionLive: false
+        )
+    )
+    let screenTitles = ViewerMenuPlan.rows(of: [ViewerMenuPlan.screenMenu(screen)]).map(\.title)
+    expect(
+        screenTitles.filter { $0 == "Private Desktop" }.count == 2,
+        "the Screen menu and its Start with submenu each offer Private Desktop, got \(screenTitles)"
+    )
+
+    let loft = testMachine("Loft", key: 1, host: "mini.tail1234.ts.net")
+    let controller = YourMachinesWindowController(store: InMemorySavedHostStore(hosts: [loft]))
+    controller.connectStarted(hostPublicKey: loft.hostPublicKey)
+    controller.attemptFailed(reason: "refused", offersConnectAsVirtualDisplayFallback: true)
+    let rowActionTitles = rowMenuTitles(in: content(of: controller)).first ?? []
+    expect(
+        rowActionTitles.last == "Connect to a Private Desktop",
+        "a failed row's menu ends with the one explicit retry on a private desktop, got \(rowActionTitles)"
+    )
+
+    for title in screenTitles + rowActionTitles {
+        expect(
+            !title.localizedCaseInsensitiveContains("virtual display"),
+            "a menu title never calls a private desktop a virtual display, got \"\(title)\""
+        )
+    }
+    print("PASS: the Screen menu, its Start with submenu and a row's menu call a private desktop Private Desktop")
 }
 #endif

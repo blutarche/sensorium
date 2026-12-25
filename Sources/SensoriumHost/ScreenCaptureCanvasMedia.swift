@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
@@ -155,6 +156,12 @@ public final class ScreenCaptureCanvasMedia: CanvasMediaStreaming {
     public func requestKeyFrame() async {
         pipeline?.requestKeyFrame()
     }
+
+    public func viewerInteracted() {
+        pipeline?.viewerInteracted()
+    }
+
+    public var encodingStreamScale: Double? { pipeline?.encodingStreamScale }
 
     public func use(profileLevel: VideoEncoderProfileLevel) {
         configuration = configuration.with(profileLevel: profileLevel)
@@ -380,3 +387,4 @@ public final class ScreenCaptureCanvasMedia: CanvasMediaStreaming {
         configuration = kept
     }
 }
+#endif

@@ -4,6 +4,7 @@ import SensoriumCore
 
 #if canImport(CGtk4)
 import CGtk4
+import SensoriumLinuxUpdate
 
 /// `render-gtk <output-dir>`: puts every window the Linux viewer shows on
 /// screen, in each state a person meets it in, and writes what each one draws
@@ -79,13 +80,26 @@ enum RenderGtkVerb {
         lastConnectedAt: Date(timeIntervalSince1970: 500)
     )
     private static let longNamedHost = SavedHost(
-        displayName: "Alexandria-Whitfield-Sinclairs-Laptop-16-inch-M4-Max",
-        host: "alexandria-whitfield-sinclairs-laptop.tail1234.ts.net",
+        displayName: "Kestrel-Field-Station-Long-Range-Research-Notebook",
+        host: "kestrel-field-station-notebook.tail1234.ts.net",
         port: 7777,
         hostPublicKey: Data([4]),
         tlsCertificateHash: Data([4, 4]),
         lastConnectedAt: Date(timeIntervalSince1970: 500)
     )
+    private static let wrappedAddressName = "kestrel-field-station-notebook-research-annex-building-two.tail1234.ts.net"
+    private static let wrappedAddressHost = SavedHost(
+        displayName: "Kestrel Field Station",
+        host: wrappedAddressName,
+        port: 7777,
+        hostPublicKey: Data([5]),
+        tlsCertificateHash: Data([5, 5]),
+        lastConnectedAt: Date(timeIntervalSince1970: 400)
+    )
+    private static let wrappedAddressPeer = TailnetDevicePickerRow(peer: TailnetPeer(
+        id: "5", displayName: "Kestrel Field Station", magicDNSName: wrappedAddressName,
+        tailnetIPv4: "100.64.1.12", tailnetIPv6: nil, isOnline: true, isThisMachine: false
+    ))
     private static let tailnetRows = [
         TailnetDevicePickerRow(peer: TailnetPeer(
             id: "1", displayName: "Workstation", magicDNSName: "mini.tail1234.ts.net",
@@ -96,7 +110,7 @@ enum RenderGtkVerb {
             tailnetIPv4: "100.64.1.7", tailnetIPv6: nil, isOnline: false, isThisMachine: false
         )),
         TailnetDevicePickerRow(peer: TailnetPeer(
-            id: "3", displayName: "iPhone", magicDNSName: nil,
+            id: "3", displayName: "Kestrel Phone", magicDNSName: nil,
             tailnetIPv4: "100.64.1.3", tailnetIPv6: nil, isOnline: false, isThisMachine: false
         ))
     ]
@@ -106,22 +120,45 @@ enum RenderGtkVerb {
     private struct Fixture {
         let name: String
         let show: @MainActor () async -> (window: UnsafeMutableRawPointer, dismiss: @MainActor () -> Void)?
+
+        init(
+            name: String,
+            show: @escaping @MainActor () async -> (window: UnsafeMutableRawPointer, dismiss: @MainActor () -> Void)?
+        ) {
+            self.name = name
+            self.show = show
+        }
     }
 
     /// Kept alive until every fixture has been drawn: a window's own
     /// callbacks point back into these objects.
     private static var retained: [AnyObject] = []
 
+    /// The code step with `digits` typed into its real field, as the person
+    /// at the viewer would type them.
+    private static func typeCode(_ digits: String, into window: GtkYourMachinesWindow) async {
+        window.showCodeStep(for: ViewerPairingDevice(address: "mini.tail1234.ts.net", name: "Workstation"))
+        await pause(milliseconds: 100)
+        guard let code = descendant(of: window.toplevel, where: { hasClass($0, GtkViewerStyle.Class.code) }) else {
+            say("the code step has no code field")
+            return
+        }
+        gtk_editable_set_text(sensorium_gtk_editable(code), digits)
+    }
+
     private static func machines(
         _ name: String,
         hosts: [SavedHost],
         withTailnet: Bool = false,
+        tailnet: [TailnetDevicePickerRow]? = nil,
         _ drive: @escaping @MainActor (GtkYourMachinesWindow) async -> Void = { _ in }
     ) -> Fixture {
         Fixture(name: name) {
             let window = GtkYourMachinesWindow(store: InMemorySavedHostStore(hosts: hosts))
             retained.append(window)
-            if withTailnet {
+            if let tailnet {
+                window.loadTailnet = { .devices(tailnet) }
+            } else if withTailnet {
                 window.loadTailnet = { .devices(tailnetRows) }
             }
             window.show()
@@ -133,8 +170,53 @@ enum RenderGtkVerb {
         }
     }
 
+    /// The update line exactly as `LinuxViewerUpdater` makes it, for a
+    /// viewer running 0.5.0.
+    private static func updateLine(
+        _ status: ViewerUpdateLineStatus,
+        manualCheck: ViewerManualCheck = .none,
+        sessionInProgress: Bool = false
+    ) -> ViewerUpdateLine? {
+        ViewerUpdateLine.make(
+            status: status,
+            runningVersion: "0.5.0",
+            platform: .linux,
+            manualCheck: manualCheck,
+            sessionInProgress: sessionInProgress,
+            isRestarting: false,
+            restartFailureReason: nil
+        )
+    }
+
     private static var fixtures: [Fixture] {
         [
+            Fixture(name: "viewer-about") {
+                let parent = GtkYourMachinesWindow(store: InMemorySavedHostStore(hosts: []))
+                retained.append(parent)
+                parent.show()
+                await pause(milliseconds: 200)
+                let before = Set(visibleToplevels())
+                guard parent.menuBar.activate(title: "About Sensorium") else {
+                    parent.hide()
+                    return nil
+                }
+                await pause(milliseconds: 200)
+                guard let dialog = visibleToplevels().first(where: { !before.contains($0) }) else {
+                    parent.hide()
+                    return nil
+                }
+                let version = gtk_about_dialog_get_version(OpaquePointer(dialog)).map { String(cString: $0) }
+                guard version == ViewerRelease.version else {
+                    say("FAILED viewer-about: version \(String(describing: version)) differs from build \(ViewerRelease.version)")
+                    gtk_window_destroy(sensorium_gtk_window(dialog))
+                    parent.hide()
+                    return nil
+                }
+                return (dialog, {
+                    gtk_window_destroy(sensorium_gtk_window(dialog))
+                    parent.hide()
+                })
+            },
             machines("viewer-machines-1-empty", hosts: []),
             machines("viewer-machines-2-list", hosts: [miniHost, studioHost], withTailnet: true),
             machines("viewer-machines-3-connecting", hosts: [miniHost, studioHost], withTailnet: true) { window in
@@ -144,7 +226,10 @@ enum RenderGtkVerb {
             machines("viewer-machines-4-failed", hosts: [miniHost, studioHost], withTailnet: true) { window in
                 window.connectRequested(hostPublicKey: miniHost.hostPublicKey)
                 window.connectStarted(hostPublicKey: miniHost.hostPublicKey)
-                window.attemptFailed(reason: "no answer", offersConnectAsVirtualDisplayFallback: false)
+                window.attemptFailed(
+                    reason: ViewerSessionFailureCopy.rowLine(for: .unreachable, hostLabel: "Workstation"),
+                    offersConnectAsVirtualDisplayFallback: false
+                )
             },
             machines("viewer-machines-5-one-unnamed", hosts: [unnamedHost]),
             machines(
@@ -154,7 +239,34 @@ enum RenderGtkVerb {
             ) { window in
                 window.select(hostPublicKey: studioHost.hostPublicKey)
             },
-            machines("viewer-machines-7-long-name", hosts: [longNamedHost]),
+            machines("viewer-machines-7-long-name", hosts: [longNamedHost], tailnet: [
+                TailnetDevicePickerRow(peer: TailnetPeer(
+                    id: "4", displayName: longNamedHost.displayName, magicDNSName: longNamedHost.host,
+                    tailnetIPv4: "100.64.1.11", tailnetIPv6: nil, isOnline: true, isThisMachine: false
+                ))
+            ]),
+            machines("viewer-machines-8-long-address", hosts: [wrappedAddressHost], tailnet: [wrappedAddressPeer]),
+            machines("viewer-update-1-checking", hosts: [miniHost, studioHost], withTailnet: true) { window in
+                window.setUpdateLine(updateLine(.busy, manualCheck: .pending))
+            },
+            machines("viewer-update-2-up-to-date", hosts: [miniHost, studioHost], withTailnet: true) { window in
+                window.setUpdateLine(updateLine(.current, manualCheck: .answered(upToDate: true)))
+            },
+            machines("viewer-update-3-ready", hosts: [miniHost, studioHost], withTailnet: true) { window in
+                window.setUpdateLine(updateLine(.ready(version: "0.6.0")))
+            },
+            machines("viewer-update-4-ready-during-session", hosts: [miniHost, studioHost], withTailnet: true) { window in
+                window.setUpdateLine(updateLine(.ready(version: "0.6.0"), sessionInProgress: true))
+            },
+            machines("viewer-update-5-failed", hosts: [miniHost, studioHost], withTailnet: true) { window in
+                window.setUpdateLine(updateLine(.failed(reason: LinuxUpdateFailure.readyLate.reason)))
+            },
+            machines("viewer-update-6-not-updatable", hosts: [miniHost, studioHost], withTailnet: true) { window in
+                window.setUpdateLine(updateLine(.notUpdatable))
+            },
+            machines("viewer-update-7-ready-nothing-paired", hosts: []) { window in
+                window.setUpdateLine(updateLine(.ready(version: "0.6.0")))
+            },
             machines("viewer-rename-1", hosts: [miniHost, studioHost], withTailnet: true) { window in
                 window.beginRename(hostPublicKey: miniHost.hostPublicKey)
             },
@@ -167,11 +279,20 @@ enum RenderGtkVerb {
             machines("viewer-add-1c-picker-tailscaled-unreachable", hosts: [miniHost]) { window in
                 window.apply(deviceList: .unreachable(reason: TailnetDevicePickerFetchError.tailscaledUnreachable.reason))
             },
+            machines("viewer-add-1e-picker-tailscale-not-installed", hosts: [miniHost]) { window in
+                window.apply(deviceList: .unreachable(reason: TailnetDevicePickerFetchError.tailscaleNotInstalled.reason))
+            },
             machines("viewer-add-1f-picker-no-other-devices", hosts: [miniHost]) { window in
                 window.apply(deviceList: .noOtherDevices)
             },
             machines("viewer-add-2-code", hosts: [miniHost]) { window in
                 window.showCodeStep(for: ViewerPairingDevice(address: "mini.tail1234.ts.net", name: "Workstation"))
+            },
+            machines("viewer-add-2b-code-typed-1", hosts: [miniHost]) { window in
+                await typeCode("4", into: window)
+            },
+            machines("viewer-add-2b-code-typed-6", hosts: [miniHost]) { window in
+                await typeCode("418297", into: window)
             },
             machines("viewer-add-3-code-manual", hosts: [miniHost]) { window in
                 window.showCodeStep(for: nil)
@@ -193,7 +314,9 @@ enum RenderGtkVerb {
                 let prompts = GtkViewerPrompts()
                 retained.append(prompts)
                 let prompt = ViewerStartupFailurePrompt.make(
-                    for: .copy(for: .unreadable(reason: "the stored key is malformed"))
+                    for: .copy(for: .unreadable(
+                        reason: IdentityFailureReason.describe(FileDeviceIdentityStoreError.invalidStoredValue)
+                    ))
                 )
                 Task { @MainActor in _ = await prompts.showStartupFailure(prompt) }
                 guard let window = await newestVisibleToplevel() else { return nil }
@@ -245,7 +368,9 @@ enum RenderGtkVerb {
     /// Draws `window` to `<name>@<scale>x.png` and checks its corner is the
     /// window background -- a corner in any other colour is a theme surface
     /// showing through. A window with a menu bar is checked just under it.
-    private static func write(_ window: UnsafeMutableRawPointer, name: String, into directory: URL) -> Bool {
+    private static func write(
+        _ window: UnsafeMutableRawPointer, name: String, into directory: URL
+    ) -> Bool {
         let staging = directory.appendingPathComponent("\(name).staging.png").path
         let scale = sensorium_window_content_write_png(window, staging)
         guard scale > 0 else {
